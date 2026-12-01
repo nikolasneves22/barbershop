@@ -101,6 +101,27 @@ export const SHOP_CONFIG: ShopConfig = {
   adminPin: "1234",
 };
 
+export function generateTimeSlots(
+  startTime = "07:00",
+  endTime = "19:40",
+  intervalMinutes = 40
+): string[] {
+  const [startHour, startMinute] = startTime.split(":").map(Number);
+  const [endHour, endMinute] = endTime.split(":").map(Number);
+
+  const startTotal = startHour * 60 + startMinute;
+  const endTotal = endHour * 60 + endMinute;
+
+  const slots: string[] = [];
+  for (let current = startTotal; current <= endTotal; current += intervalMinutes) {
+    const hours = String(Math.floor(current / 60)).padStart(2, "0");
+    const minutes = String(current % 60).padStart(2, "0");
+    slots.push(`${hours}:${minutes}`);
+  }
+
+  return slots;
+}
+
 export function formatBRL(value: number): string {
   return value.toLocaleString("pt-BR", {
     style: "currency",

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Scissors,
   MapPin,
@@ -9,12 +9,15 @@ import {
   Copy,
   Lock,
   Send,
-  User,
   CreditCard,
   ShieldCheck,
+  Trash2,
+  Check,
+  RotateCcw,
 } from "lucide-react";
 import {
   SHOP_CONFIG,
+  generateTimeSlots,
   formatBRL,
   getActivePaymentMethods,
   buildWhatsappUrl,
@@ -31,14 +34,105 @@ interface Appointment {
   clientPhone: string;
   service: ServiceItem;
   barberName: string;
-  date: string;
-  time: string;
+  date: string; // YYYY-MM-DD
+  time: string; // HH:MM
   paymentMethod: string;
   status: "Agendado" | "Concluído";
 }
-const AVAILABLE_TIMES = [
-  "09:00", "10:00", "11:00", "14:00", "15:00", "16:00", "17:00", "18:00", "19:00",
-];
+
+type AdminFilter = "day" | "week" | "month" | "all";
+
+const STORAGE_KEY = "sistema_barbearia_appointments_v1";
+const AVAILABLE_TIMES = generateTimeSlots("07:00", "19:40", 40);
+
+function getLocalDateISO(offsetDays = 0): string {
+  const date = new Date();
+  date.setDate(date.getDate() + offsetDays);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function getDefaultAppointments(): Appointment[] {
+  return [
+    {
+      id: "1",
+      clientName: "João Silva",
+      clientPhone: "(38) 99811-2233",
+      service: SHOP_CONFIG.services[2],
+      barberName: SHOP_CONFIG.barbers[0].name,
+      date: getLocalDateISO(0),
+      time: "14:20",
+      paymentMethod: "PIX (Copia e Cola)",
+      status: "Agendado",
+    },
+  ];
+}
+
+function loadAppointmentsFromStorage(): Appointment[] {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return getDefaultAppointments();
+
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return getDefaultAppointments();
+
+    return parsed.filter(
+      (item): item is Appointment =>
+        Boolean(
+          item &&
+            typeof item.id === "string" &&
+            typeof item.clientName === "string" &&
+            typeof item.date === "string" &&
+            typeof item.time === "string" &&
+            item.service &&
+            typeof item.service.name === "string" &&
+            typeof item.service.price === "number"
+        )
+    );
+  } catch {
+    return getDefaultAppointments();
+  }
+}
+
+function parseLocalDate(dateStr: string): Date {
+  const [year, month, day] = dateStr.split("-").map(Number);
+  return new Date(year, (month || 1) - 1, day || 1);
+}
+
+function isSameDay(dateStr: string, reference: Date): boolean {
+  const d = parseLocalDate(dateStr);
+  return (
+    d.getFullYear() === reference.getFullYear() &&
+    d.getMonth() === reference.getMonth() &&
+    d.getDate() === reference.getDate()
+  );
+}
+
+function isSameWeek(dateStr: string, reference: Date): boolean {
+  const d = parseLocalDate(dateStr);
+  const startOfWeek = new Date(
+    reference.getFullYear(),
+    reference.getMonth(),
+    reference.getDate() - reference.getDay()
+  );
+  startOfWeek.setHours(0, 0, 0, 0);
+
+  const endOfWeek = new Date(startOfWeek);
+  endOfWeek.setDate(startOfWeek.getDate() + 6);
+  endOfWeek.setHours(23, 59, 59, 999);
+
+  return d >= startOfWeek && d <= endOfWeek;
+}
+
+function isSameMonth(dateStr: string, reference: Date): boolean {
+  const d = parseLocalDate(dateStr);
+  return (
+    d.getFullYear() === reference.getFullYear() &&
+    d.getMonth() === reference.getMonth()
+  );
+}
 
 export function App() {
   const [activeTab, setActiveTab] = useState<"home" | "agendar" | "admin">("home");
@@ -46,10 +140,8 @@ export function App() {
   // Estados do Agendamento
   const [selectedService, setSelectedService] = useState<ServiceItem>(SHOP_CONFIG.services[0]);
   const [selectedBarber, setSelectedBarber] = useState<string>("Qualquer Barbeiro Disponível");
-  const [selectedDate, setSelectedDate] = useState<string>(
-    new Date().toISOString().split("T")[0]
-  );
-  const [selectedTime, setSelectedTime] = useState<string>("10:00");
+  const [selectedDate, setSelectedDate] = useState<string>(getLocalDateISO(0));
+  const [selectedTime, setSelectedTime] = useState<string>(AVAILABLE_TIMES[0]);
   const [clientName, setClientName] = useState<string>("");
   const [clientPhone, setClientPhone] = useState<string>("");
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethodId>(
@@ -61,21 +153,72 @@ export function App() {
   // Estados do Painel Admin
   const [pinInput, setPinInput] = useState<string>("");
   const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(false);
-  const [appointments, setAppointments] = useState<Appointment[]>([
-    {
-      id: "1",
-      clientName: "João Silva",
-      clientPhone: "(38) 99811-2233",
-      service: SHOP_CONFIG.services[2],
-      barberName: SHOP_CONFIG.barbers[0].name,
-      date: new Date().toISOString().split("T")[0],
-      time: "14:00",
-      paymentMethod: "PIX (Copia e Cola)",
-      status: "Agendado",
-    },
-  ]);
+  const [adminFilter, setAdminFilter] = useState<AdminFilter>("all");
+  const [appointments, setAppointments] = useState<Appointment[]>(loadAppointmentsFromStorage);
+
+  // Sincroniza agendamentos no localStorage
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(appointments));
+    } catch {
+      // Ignora erros de quota ou modo privado restrito
+    }
+  }, [appointments]);
 
   const activePayments = getActivePaymentMethods();
+
+  // Horários já ocupados na data escolhida
+  const bookedTimesForSelectedDate = useMemo(() => {
+    return new Set(
+      appointments
+        .filter((appt) => appt.date === selectedDate)
+        .map((appt) => appt.time)
+    );
+  }, [appointments, selectedDate]);
+
+  // Garante que o horário selecionado nunca fique em um slot ocupado ao trocar de data
+  useEffect(() => {
+    if (bookedTimesForSelectedDate.has(selectedTime)) {
+      const nextFreeSlot = AVAILABLE_TIMES.find(
+        (slot) => !bookedTimesForSelectedDate.has(slot)
+      );
+      setSelectedTime(nextFreeSlot ?? "");
+    }
+  }, [bookedTimesForSelectedDate, selectedTime]);
+
+  // Métricas por Dia, Semana e Mês
+  const stats = useMemo(() => {
+    const now = new Date();
+
+    const dayAppointments = appointments.filter((a) => isSameDay(a.date, now));
+    const weekAppointments = appointments.filter((a) => isSameWeek(a.date, now));
+    const monthAppointments = appointments.filter((a) => isSameMonth(a.date, now));
+
+    return {
+      dayCount: dayAppointments.length,
+      dayRevenue: dayAppointments.reduce((sum, a) => sum + a.service.price, 0),
+      weekCount: weekAppointments.length,
+      weekRevenue: weekAppointments.reduce((sum, a) => sum + a.service.price, 0),
+      monthCount: monthAppointments.length,
+      monthRevenue: monthAppointments.reduce((sum, a) => sum + a.service.price, 0),
+    };
+  }, [appointments]);
+
+  // Agendamentos exibidos na tabela conforme filtro selecionado
+  const filteredAppointments = useMemo(() => {
+    const now = new Date();
+    const list = appointments.filter((a) => {
+      if (adminFilter === "day") return isSameDay(a.date, now);
+      if (adminFilter === "week") return isSameWeek(a.date, now);
+      if (adminFilter === "month") return isSameMonth(a.date, now);
+      return true;
+    });
+
+    return [...list].sort((a, b) => {
+      if (a.date !== b.date) return a.date.localeCompare(b.date);
+      return a.time.localeCompare(b.time);
+    });
+  }, [appointments, adminFilter]);
 
   const handleCopyPix = () => {
     navigator.clipboard.writeText(SHOP_CONFIG.pix.key);
@@ -90,13 +233,18 @@ export function App() {
       return;
     }
 
+    if (!selectedTime || bookedTimesForSelectedDate.has(selectedTime)) {
+      alert("Esse horário já foi reservado para a data selecionada. Escolha outro horário disponível.");
+      return;
+    }
+
     const chosenPayment =
       activePayments.find((p) => p.id === paymentMethod)?.label || "Na Barbearia";
 
     const newAppointment: Appointment = {
       id: String(Date.now()),
-      clientName,
-      clientPhone,
+      clientName: clientName.trim(),
+      clientPhone: clientPhone.trim(),
       service: selectedService,
       barberName: selectedBarber,
       date: selectedDate,
@@ -107,6 +255,32 @@ export function App() {
 
     setAppointments((prev) => [...prev, newAppointment]);
     setBookingSuccess(newAppointment);
+    setClientName("");
+    setClientPhone("");
+  };
+
+  const handleToggleStatus = (id: string) => {
+    setAppointments((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? { ...item, status: item.status === "Agendado" ? "Concluído" : "Agendado" }
+          : item
+      )
+    );
+  };
+
+  const handleDeleteAppointment = (id: string) => {
+    setAppointments((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleResetStorage = () => {
+    const defaults = getDefaultAppointments();
+    setAppointments(defaults);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(defaults));
+    } catch {
+      // Ignora erros de armazenamento
+    }
   };
 
   const handleSendBookingWhatsapp = (appt: Appointment) => {
@@ -122,19 +296,30 @@ export function App() {
   };
 
   const handleSendDailySummary = () => {
-    const totalRevenue = appointments.reduce((acc, item) => acc + item.service.price, 0);
-    const listText = appointments
+    const totalRevenue = filteredAppointments.reduce((acc, item) => acc + item.service.price, 0);
+    const listText = filteredAppointments
       .map(
         (a) =>
-          `- ${a.time} | ${a.clientName} (${a.service.name} - ${formatBRL(a.service.price)})`
+          `- ${a.date.split("-").reverse().join("/")} às ${a.time} | ${a.clientName} (${a.service.name} - ${formatBRL(a.service.price)})`
       )
       .join("\n");
 
+    const filterLabel =
+      adminFilter === "day"
+        ? "DO DIA"
+        : adminFilter === "week"
+        ? "DA SEMANA"
+        : adminFilter === "month"
+        ? "DO MÊS"
+        : "GERAL";
+
     const summary =
-      `*RESUMO DO DIA - ${SHOP_CONFIG.shopName.toUpperCase()}*\n\n` +
-      `• *Total de Clientes:* ${appointments.length}\n` +
-      `• *Faturamento Previsto:* ${formatBRL(totalRevenue)}\n\n` +
-      `*Agenda:*\n${listText || "Nenhum agendamento ainda."}`;
+      `*RESUMO ${filterLabel} - ${SHOP_CONFIG.shopName.toUpperCase()}*\n\n` +
+      `• *Clientes no Dia:* ${stats.dayCount} (${formatBRL(stats.dayRevenue)})\n` +
+      `• *Clientes na Semana:* ${stats.weekCount} (${formatBRL(stats.weekRevenue)})\n` +
+      `• *Clientes no Mês:* ${stats.monthCount} (${formatBRL(stats.monthRevenue)})\n` +
+      `• *Total Filtrado:* ${filteredAppointments.length} (${formatBRL(totalRevenue)})\n\n` +
+      `*Atendimentos:*\n${listText || "Nenhum agendamento no período."}`;
 
     window.open(buildWhatsappUrl(summary), "_blank");
   };
@@ -153,7 +338,7 @@ export function App() {
     <div className="min-h-screen bg-[#0D0F12] text-[#F5F6FB] pb-24">
       {/* Cabeçalho */}
       <header className="sticky top-0 z-30 backdrop-blur-md bg-[#0D0F12]/90 border-b border-[#28303F] px-4 py-4">
-        <div className="max-w-4xl mx-auto flex items-center justify-between">
+        <div className="max-w-5xl mx-auto flex items-center justify-between">
           <div
             onClick={() => setActiveTab("home")}
             className="flex items-center gap-2.5 cursor-pointer"
@@ -174,7 +359,7 @@ export function App() {
           <div className="hidden sm:flex gap-2">
             <button
               onClick={() => setActiveTab("home")}
-              className={`px-4 py-2 rounded-lg text-sm font-medium transition ${
+              className={`px-4 py-2 rounded-lg text-sm font-medium transition cursor-pointer ${
                 activeTab === "home"
                   ? "bg-[#1F2430] text-[#E5A93C]"
                   : "text-[#9CA3AF] hover:text-white"
@@ -187,7 +372,7 @@ export function App() {
                 setBookingSuccess(null);
                 setActiveTab("agendar");
               }}
-              className={`px-4 py-2 rounded-lg text-sm font-medium transition ${
+              className={`px-4 py-2 rounded-lg text-sm font-medium transition cursor-pointer ${
                 activeTab === "agendar"
                   ? "bg-[#E5A93C] text-[#0D0F12] font-bold"
                   : "text-[#9CA3AF] hover:text-white"
@@ -197,7 +382,7 @@ export function App() {
             </button>
             <button
               onClick={() => setActiveTab("admin")}
-              className={`px-4 py-2 rounded-lg text-sm font-medium transition ${
+              className={`px-4 py-2 rounded-lg text-sm font-medium transition cursor-pointer ${
                 activeTab === "admin"
                   ? "bg-[#1F2430] text-[#E5A93C]"
                   : "text-[#9CA3AF] hover:text-white"
@@ -210,11 +395,10 @@ export function App() {
       </header>
 
       {/* Conteúdo Principal */}
-      <main className="max-w-4xl mx-auto px-4 pt-6">
+      <main className="max-w-5xl mx-auto px-4 pt-6">
         {/* TELA INICIAL */}
         {activeTab === "home" && (
           <div className="space-y-8">
-            {/* Banner Hero */}
             <section className="relative overflow-hidden rounded-2xl border border-[#28303F] bg-[#161A22] p-6 sm:p-10">
               <div className="max-w-xl space-y-4">
                 <span className="inline-block px-3 py-1 rounded-full text-xs font-semibold uppercase tracking-wider bg-[#20200E] text-[#FCD34D] border border-[#E5A93C]/30">
@@ -309,7 +493,7 @@ export function App() {
                   </p>
                 </div>
               </div>
-              <span className="text-xs text-[#9CA3AF]">Seg a Sáb • 09h às 20h</span>
+              <span className="text-xs text-[#9CA3AF]">07h às 19h40 (intervalos de 40 min)</span>
             </section>
           </div>
         )}
@@ -330,6 +514,9 @@ export function App() {
                 </div>
 
                 <div className="p-4 rounded-xl bg-[#1F2430] text-left text-sm space-y-2 border border-[#28303F]">
+                  <p>
+                    <strong className="text-[#9CA3AF]">Cliente:</strong> {bookingSuccess.clientName}
+                  </p>
                   <p>
                     <strong className="text-[#9CA3AF]">Serviço:</strong>{" "}
                     {bookingSuccess.service.name} ({formatBRL(bookingSuccess.service.price)})
@@ -427,30 +614,49 @@ export function App() {
 
                 {/* Passo 3: Data e Hora */}
                 <div className="space-y-3">
-                  <label className="text-xs font-semibold uppercase tracking-wider text-[#E5A93C]">
-                    3. Data e Horário
-                  </label>
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold uppercase tracking-wider text-[#E5A93C]">
+                      3. Data e Horário (A cada 40 min)
+                    </label>
+                    <span className="text-[11px] text-[#9CA3AF]">
+                      Horários ocupados ficam bloqueados
+                    </span>
+                  </div>
                   <input
                     type="date"
                     value={selectedDate}
                     onChange={(e) => setSelectedDate(e.target.value)}
                     className="w-full p-3.5 rounded-xl bg-[#161A22] border border-[#28303F] text-white focus:border-[#E5A93C] outline-none"
                   />
-                  <div className="grid grid-cols-3 gap-2">
-                    {AVAILABLE_TIMES.map((time) => (
-                      <button
-                        type="button"
-                        key={time}
-                        onClick={() => setSelectedTime(time)}
-                        className={`py-2.5 rounded-lg font-mono text-sm font-semibold border transition cursor-pointer ${
-                          selectedTime === time
-                            ? "bg-[#E5A93C] text-[#0D0F12] border-[#E5A93C]"
-                            : "bg-[#161A22] text-white border-[#28303F] hover:border-[#E5A93C]/50"
-                        }`}
-                      >
-                        {time}
-                      </button>
-                    ))}
+                  <div className="grid grid-cols-4 sm:grid-cols-5 gap-2">
+                    {AVAILABLE_TIMES.map((time) => {
+                      const isBooked = bookedTimesForSelectedDate.has(time);
+                      const isSelected = selectedTime === time && !isBooked;
+
+                      return (
+                        <button
+                          type="button"
+                          key={time}
+                          disabled={isBooked}
+                          onClick={() => setSelectedTime(time)}
+                          title={isBooked ? "Horário já reservado" : `Reservar às ${time}`}
+                          className={`py-2.5 px-2 rounded-lg font-mono text-xs sm:text-sm font-semibold border transition flex flex-col items-center justify-center ${
+                            isBooked
+                              ? "bg-[#12151B] text-[#525A6B] border-[#222834] line-through cursor-not-allowed opacity-60"
+                              : isSelected
+                              ? "bg-[#E5A93C] text-[#0D0F12] border-[#E5A93C] cursor-pointer"
+                              : "bg-[#161A22] text-white border-[#28303F] hover:border-[#E5A93C]/50 cursor-pointer"
+                          }`}
+                        >
+                          <span>{time}</span>
+                          {isBooked && (
+                            <span className="text-[10px] font-sans no-underline text-[#EF4444]/80 mt-0.5">
+                              Ocupado
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -500,9 +706,12 @@ export function App() {
 
                 <button
                   type="submit"
-                  className="w-full py-4 rounded-xl bg-[#E5A93C] hover:bg-[#D99827] text-[#0D0F12] font-bold text-base transition cursor-pointer"
+                  disabled={!selectedTime}
+                  className="w-full py-4 rounded-xl bg-[#E5A93C] hover:bg-[#D99827] disabled:opacity-50 disabled:cursor-not-allowed text-[#0D0F12] font-bold text-base transition cursor-pointer"
                 >
-                  Confirmar Agendamento • {formatBRL(selectedService.price)}
+                  {selectedTime
+                    ? `Confirmar Agendamento (${selectedTime}) • ${formatBRL(selectedService.price)}`
+                    : "Sem horários disponíveis nesta data"}
                 </button>
               </form>
             )}
@@ -511,7 +720,7 @@ export function App() {
 
         {/* PAINEL ADMIN DO DONO */}
         {activeTab === "admin" && (
-          <div className="max-w-2xl mx-auto">
+          <div className="max-w-4xl mx-auto">
             {!isAdminUnlocked ? (
               <form
                 onSubmit={handleUnlockAdmin}
@@ -545,57 +754,163 @@ export function App() {
                   <div>
                     <h2 className="text-2xl font-bold text-white">Gestão • {SHOP_CONFIG.shopName}</h2>
                     <p className="text-xs text-[#9CA3AF]">
-                      Resumo financeiro e agenda do dia
+                      Registro de clientes por dia, semana e mês • Salvo no navegador
                     </p>
                   </div>
-                  <button
-                    onClick={handleSendDailySummary}
-                    className="bg-[#25D366] hover:bg-[#20bd5a] text-black font-bold px-4 py-2.5 rounded-xl text-sm flex items-center gap-2 cursor-pointer"
-                  >
-                    <Send className="w-4 h-4" />
-                    Enviar Resumo no WhatsApp
-                  </button>
-                </div>
-
-                {/* KPIs */}
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="p-4 rounded-xl bg-[#161A22] border border-[#28303F]">
-                    <span className="text-xs text-[#9CA3AF]">Clientes Agendados</span>
-                    <p className="text-2xl font-bold text-white mt-1">{appointments.length}</p>
-                  </div>
-                  <div className="p-4 rounded-xl bg-[#161A22] border border-[#28303F]">
-                    <span className="text-xs text-[#9CA3AF]">Faturamento Previsto</span>
-                    <p className="text-2xl font-mono font-bold text-[#E5A93C] mt-1">
-                      {formatBRL(
-                        appointments.reduce((sum, item) => sum + item.service.price, 0)
-                      )}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Lista de Agendamentos */}
-                <div className="space-y-3">
-                  <h3 className="font-semibold text-white">Agenda de Clientes</h3>
-                  {appointments.map((item) => (
-                    <div
-                      key={item.id}
-                      className="p-4 rounded-xl bg-[#161A22] border border-[#28303F] flex items-center justify-between"
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleResetStorage}
+                      className="bg-[#1F2430] hover:bg-[#28303F] text-[#9CA3AF] hover:text-white font-semibold px-3.5 py-2.5 rounded-xl text-xs border border-[#28303F] flex items-center gap-1.5 cursor-pointer"
                     >
-                      <div>
-                        <p className="font-bold text-white flex items-center gap-2">
-                          <User className="w-4 h-4 text-[#E5A93C]" />
-                          {item.clientName}
-                        </p>
-                        <p className="text-xs text-[#9CA3AF] mt-1">
-                          {item.service.name} • {item.barberName} • {item.time}
-                        </p>
-                        <p className="text-xs text-[#E5A93C] mt-0.5">{item.paymentMethod}</p>
-                      </div>
-                      <span className="font-mono font-bold text-white">
-                        {formatBRL(item.service.price)}
-                      </span>
-                    </div>
-                  ))}
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Resetar Dados
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSendDailySummary}
+                      className="bg-[#25D366] hover:bg-[#20bd5a] text-black font-bold px-4 py-2.5 rounded-xl text-sm flex items-center gap-2 cursor-pointer"
+                    >
+                      <Send className="w-4 h-4" />
+                      Enviar Resumo no WhatsApp
+                    </button>
+                  </div>
+                </div>
+
+                {/* Contadores por Dia, Semana e Mês */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="p-4 rounded-xl bg-[#161A22] border border-[#28303F]">
+                    <span className="text-xs text-[#9CA3AF] uppercase tracking-wider">
+                      Clientes no Dia
+                    </span>
+                    <p className="text-3xl font-bold text-white mt-1">{stats.dayCount}</p>
+                    <p className="text-xs font-mono text-[#E5A93C] mt-1">
+                      {formatBRL(stats.dayRevenue)}
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-[#161A22] border border-[#28303F]">
+                    <span className="text-xs text-[#9CA3AF] uppercase tracking-wider">
+                      Clientes na Semana
+                    </span>
+                    <p className="text-3xl font-bold text-white mt-1">{stats.weekCount}</p>
+                    <p className="text-xs font-mono text-[#E5A93C] mt-1">
+                      {formatBRL(stats.weekRevenue)}
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-[#161A22] border border-[#28303F]">
+                    <span className="text-xs text-[#9CA3AF] uppercase tracking-wider">
+                      Clientes no Mês
+                    </span>
+                    <p className="text-3xl font-bold text-white mt-1">{stats.monthCount}</p>
+                    <p className="text-xs font-mono text-[#E5A93C] mt-1">
+                      {formatBRL(stats.monthRevenue)}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Filtros da Tabela */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-semibold text-white">Registro Detalhado de Atendimentos</h3>
+                  <div className="flex flex-wrap gap-1.5 bg-[#161A22] p-1 rounded-xl border border-[#28303F]">
+                    {(
+                      [
+                        { id: "all", label: "Todos" },
+                        { id: "day", label: "Hoje" },
+                        { id: "week", label: "Semana" },
+                        { id: "month", label: "Mês" },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setAdminFilter(tab.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                          adminFilter === tab.id
+                            ? "bg-[#E5A93C] text-[#0D0F12]"
+                            : "text-[#9CA3AF] hover:text-white"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Tabela: Cliente, Tipo de Corte, Valor, Horário */}
+                <div className="overflow-x-auto rounded-2xl bg-[#161A22] border border-[#28303F]">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#28303F] bg-[#1F2430]/70 text-xs uppercase tracking-wider text-[#9CA3AF]">
+                        <th className="py-3.5 px-4">Cliente</th>
+                        <th className="py-3.5 px-4">Tipo de Corte</th>
+                        <th className="py-3.5 px-4">Valor</th>
+                        <th className="py-3.5 px-4">Horário</th>
+                        <th className="py-3.5 px-4 text-right">Ações</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#28303F] text-sm">
+                      {filteredAppointments.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-8 px-4 text-center text-[#9CA3AF]">
+                            Nenhum agendamento encontrado para este período.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredAppointments.map((item) => (
+                          <tr key={item.id} className="hover:bg-[#1F2430]/40 transition">
+                            <td className="py-3.5 px-4">
+                              <div className="font-semibold text-white">{item.clientName}</div>
+                              <div className="text-xs text-[#9CA3AF]">{item.clientPhone}</div>
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <div className="text-white">{item.service.name}</div>
+                              <div className="text-xs text-[#9CA3AF]">{item.barberName}</div>
+                            </td>
+                            <td className="py-3.5 px-4 font-mono font-bold text-[#E5A93C]">
+                              {formatBRL(item.service.price)}
+                            </td>
+                            <td className="py-3.5 px-4 font-mono text-white">
+                              <div>{item.time}</div>
+                              <div className="text-xs text-[#9CA3AF]">
+                                {item.date.split("-").reverse().join("/")}
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4 text-right">
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleStatus(item.id)}
+                                  title={
+                                    item.status === "Concluído"
+                                      ? "Marcar como Agendado"
+                                      : "Marcar como Concluído"
+                                  }
+                                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 border cursor-pointer ${
+                                    item.status === "Concluído"
+                                      ? "bg-[#064E3B]/60 text-[#34D399] border-[#10B981]/40"
+                                      : "bg-[#1F2430] text-[#E5A93C] border-[#28303F]"
+                                  }`}
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  {item.status}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteAppointment(item.id)}
+                                  title="Cancelar/Remover agendamento (libera o horário)"
+                                  className="p-1.5 rounded-lg bg-[#1F2430] hover:bg-[#3B151A] text-[#9CA3AF] hover:text-[#F87171] border border-[#28303F] transition cursor-pointer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             )}
