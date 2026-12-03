@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Scissors,
   MapPin,
@@ -28,22 +28,17 @@ import type {
   BarberItem,
   PaymentMethodId,
 } from "./config/shopConfig";
-
-interface Appointment {
-  id: string;
-  clientName: string;
-  clientPhone: string;
-  service: ServiceItem;
-  barberName: string;
-  date: string; // YYYY-MM-DD
-  time: string; // HH:MM
-  paymentMethod: string;
-  status: "Agendado" | "Concluído";
-}
+import { supabase } from "./lib/supabaseClient";
+import {
+  fetchAppointments,
+  createAppointmentInDb,
+  updateAppointmentStatusInDb,
+  deleteAppointmentInDb,
+} from "./services/appointmentsService";
+import type { Appointment } from "./services/appointmentsService";
 
 type AdminFilter = "day" | "week" | "month" | "all";
 
-const STORAGE_KEY = "sistema_barbearia_appointments_v1";
 const AVAILABLE_TIMES = generateTimeSlots("07:00", "19:40", 40);
 
 function getLocalDateISO(offsetDays = 0): string {
@@ -53,53 +48,6 @@ function getLocalDateISO(offsetDays = 0): string {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
-}
-
-function getDefaultAppointments(): Appointment[] {
-  return [
-    {
-      id: "1",
-      clientName: "João Silva",
-      clientPhone: "(38) 99811-2233",
-      service: SHOP_CONFIG.services[2],
-      barberName: SHOP_CONFIG.barbers[0].name,
-      date: getLocalDateISO(0),
-      time: "14:20",
-      paymentMethod: "PIX (Copia e Cola)",
-      status: "Agendado",
-    },
-  ];
-}
-
-function loadAppointmentsFromStorage(): Appointment[] {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return getDefaultAppointments();
-
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return getDefaultAppointments();
-
-    return parsed
-      .filter(
-        (item): item is Appointment =>
-          Boolean(
-            item &&
-              typeof item.id === "string" &&
-              typeof item.clientName === "string" &&
-              typeof item.date === "string" &&
-              typeof item.time === "string" &&
-              item.service &&
-              typeof item.service.name === "string" &&
-              typeof item.service.price === "number"
-          )
-      )
-      .map((item) => ({
-        ...item,
-        time: normalizeTimeSlot(item.time),
-      }));
-  } catch {
-    return getDefaultAppointments();
-  }
 }
 
 function hasSlotConflict(
@@ -114,8 +62,6 @@ function hasSlotConflict(
     if (appt.date !== targetDate) return false;
     if (normalizeTimeSlot(appt.time) !== normalizedTargetTime) return false;
 
-    // Se qualquer um dos agendamentos for para "Qualquer Barbeiro Disponível"
-    // ou para o mesmo barbeiro escolhido, bloqueia para evitar choque na agenda.
     const sameBarber = appt.barberName === targetBarber;
     const generalSlot =
       appt.barberName === "Qualquer Barbeiro Disponível" ||
@@ -178,25 +124,51 @@ export function App() {
   );
   const [bookingSuccess, setBookingSuccess] = useState<Appointment | null>(null);
   const [copiedPix, setCopiedPix] = useState<boolean>(false);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
-  // Estados do Painel Admin
+  // Estados do Painel Admin e Agenda Compartilhada
   const [pinInput, setPinInput] = useState<string>("");
   const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(false);
   const [adminFilter, setAdminFilter] = useState<AdminFilter>("all");
-  const [appointments, setAppointments] = useState<Appointment[]>(loadAppointmentsFromStorage);
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [isLoadingAppointments, setIsLoadingAppointments] = useState<boolean>(true);
 
-  // Sincroniza agendamentos no localStorage
-  useEffect(() => {
+  const loadAllAppointments = useCallback(async () => {
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(appointments));
-    } catch {
-      // Ignora erros de quota ou modo privado restrito
+      const data = await fetchAppointments();
+      setAppointments(data);
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsLoadingAppointments(false);
     }
-  }, [appointments]);
+  }, []);
+
+  useEffect(() => {
+    loadAllAppointments();
+
+    if (!import.meta.env.VITE_SUPABASE_URL || !import.meta.env.VITE_SUPABASE_ANON_KEY) {
+      return;
+    }
+
+    const channel = supabase
+      .channel("appointments-realtime")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "appointments" },
+        () => {
+          loadAllAppointments();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [loadAllAppointments]);
 
   const activePayments = getActivePaymentMethods();
 
-  // Horários já ocupados na data e barbeiro escolhidos
   const bookedTimesForSelectedSlot = useMemo(() => {
     const occupied = new Set<string>();
     for (const slot of AVAILABLE_TIMES) {
@@ -207,7 +179,6 @@ export function App() {
     return occupied;
   }, [appointments, selectedDate, selectedBarber]);
 
-  // Garante que o horário selecionado nunca fique em um slot ocupado ao trocar de data ou barbeiro
   useEffect(() => {
     const normalizedCurrent = normalizeTimeSlot(selectedTime);
     if (!selectedTime || bookedTimesForSelectedSlot.has(normalizedCurrent)) {
@@ -218,7 +189,6 @@ export function App() {
     }
   }, [bookedTimesForSelectedSlot, selectedTime]);
 
-  // Métricas por Dia, Semana e Mês
   const stats = useMemo(() => {
     const now = new Date();
 
@@ -236,7 +206,6 @@ export function App() {
     };
   }, [appointments]);
 
-  // Agendamentos exibidos na tabela conforme filtro selecionado
   const filteredAppointments = useMemo(() => {
     const now = new Date();
     const list = appointments.filter((a) => {
@@ -258,8 +227,10 @@ export function App() {
     setTimeout(() => setCopiedPix(false), 3000);
   };
 
-  const handleConfirmBooking = (e: React.FormEvent) => {
+  const handleConfirmBooking = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
+
     if (!clientName.trim() || !clientPhone.trim()) {
       alert("Por favor, preencha seu nome e WhatsApp.");
       return;
@@ -280,46 +251,68 @@ export function App() {
     const chosenPayment =
       activePayments.find((p) => p.id === paymentMethod)?.label || "Na Barbearia";
 
-    const newAppointment: Appointment = {
-      id: String(Date.now()),
-      clientName: clientName.trim(),
-      clientPhone: clientPhone.trim(),
-      service: selectedService,
-      barberName: selectedBarber,
-      date: selectedDate,
-      time: normalizedSlot,
-      paymentMethod: chosenPayment,
-      status: "Agendado",
-    };
-
-    setAppointments((prev) => [...prev, newAppointment]);
-    setBookingSuccess(newAppointment);
-    setClientName("");
-    setClientPhone("");
-  };
-
-  const handleToggleStatus = (id: string) => {
-    setAppointments((prev) =>
-      prev.map((item) =>
-        item.id === id
-          ? { ...item, status: item.status === "Agendado" ? "Concluído" : "Agendado" }
-          : item
-      )
-    );
-  };
-
-  const handleDeleteAppointment = (id: string) => {
-    setAppointments((prev) => prev.filter((item) => item.id !== id));
-  };
-
-  const handleResetStorage = () => {
-    const defaults = getDefaultAppointments();
-    setAppointments(defaults);
+    setIsSubmitting(true);
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(defaults));
-    } catch {
-      // Ignora erros de armazenamento
+      const created = await createAppointmentInDb({
+        clientName: clientName.trim(),
+        clientPhone: clientPhone.trim(),
+        service: selectedService,
+        barberName: selectedBarber,
+        date: selectedDate,
+        time: normalizedSlot,
+        paymentMethod: chosenPayment,
+        status: "Agendado",
+      });
+
+      setAppointments((prev) =>
+        prev.some((item) => item.id === created.id) ? prev : [...prev, created]
+      );
+      setBookingSuccess(created);
+      setClientName("");
+      setClientPhone("");
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Não foi possível confirmar o agendamento.";
+      alert(message);
+      await loadAllAppointments();
+    } finally {
+      setIsSubmitting(false);
     }
+  };
+
+  const handleToggleStatus = async (id: string) => {
+    const target = appointments.find((item) => item.id === id);
+    if (!target) return;
+
+    const nextStatus: "Agendado" | "Concluído" =
+      target.status === "Agendado" ? "Concluído" : "Agendado";
+
+    setAppointments((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, status: nextStatus } : item))
+    );
+
+    try {
+      await updateAppointmentStatusInDb(id, nextStatus);
+    } catch (err) {
+      console.error(err);
+      await loadAllAppointments();
+    }
+  };
+
+  const handleDeleteAppointment = async (id: string) => {
+    setAppointments((prev) => prev.filter((item) => item.id !== id));
+
+    try {
+      await deleteAppointmentInDb(id);
+    } catch (err) {
+      console.error(err);
+      await loadAllAppointments();
+    }
+  };
+
+  const handleRefreshAppointments = async () => {
+    setIsLoadingAppointments(true);
+    await loadAllAppointments();
   };
 
   const handleSendBookingWhatsapp = (appt: Appointment) => {
@@ -658,7 +651,7 @@ export function App() {
                       3. Data e Horário (A cada 40 min)
                     </label>
                     <span className="text-[11px] text-[#9CA3AF]">
-                      Horários ocupados ficam bloqueados
+                      Horários ocupados ficam bloqueados para todos
                     </span>
                   </div>
                   <input
@@ -747,10 +740,12 @@ export function App() {
 
                 <button
                   type="submit"
-                  disabled={!selectedTime}
+                  disabled={!selectedTime || isSubmitting}
                   className="w-full py-4 rounded-xl bg-[#E5A93C] hover:bg-[#D99827] disabled:opacity-50 disabled:cursor-not-allowed text-[#0D0F12] font-bold text-base transition cursor-pointer"
                 >
-                  {selectedTime
+                  {isSubmitting
+                    ? "Reservando horário..."
+                    : selectedTime
                     ? `Confirmar Agendamento (${selectedTime}) • ${formatBRL(selectedService.price)}`
                     : "Sem horários disponíveis nesta data"}
                 </button>
@@ -795,17 +790,17 @@ export function App() {
                   <div>
                     <h2 className="text-2xl font-bold text-white">Gestão • {SHOP_CONFIG.shopName}</h2>
                     <p className="text-xs text-[#9CA3AF]">
-                      Registro de clientes por dia, semana e mês • Salvo no navegador
+                      Registro de clientes por dia, semana e mês • Sincronizado em tempo real
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={handleResetStorage}
+                      onClick={handleRefreshAppointments}
                       className="bg-[#1F2430] hover:bg-[#28303F] text-[#9CA3AF] hover:text-white font-semibold px-3.5 py-2.5 rounded-xl text-xs border border-[#28303F] flex items-center gap-1.5 cursor-pointer"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
-                      Resetar Dados
+                      {isLoadingAppointments ? "Atualizando..." : "Atualizar Agenda"}
                     </button>
                     <button
                       type="button"
