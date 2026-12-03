@@ -22,6 +22,7 @@ export interface BarberItem {
 
 export interface ShopConfig {
   shopName: string;
+  author: string;
   tagline: string;
   address: {
     street: string;
@@ -50,6 +51,7 @@ export interface ShopConfig {
 // =========================================================================
 export const SHOP_CONFIG: ShopConfig = {
   shopName: "Barbearia Imperial",
+  author: "Nikolas Neves",
   tagline: "Corte clássico, barba terapia e precisão artesanal",
   address: {
     street: "Rua Coronel Prates, 450",
@@ -101,13 +103,22 @@ export const SHOP_CONFIG: ShopConfig = {
   adminPin: "1234",
 };
 
+export function normalizeTimeSlot(timeStr: string): string {
+  const clean = timeStr.trim();
+  const [hoursRaw, minutesRaw] = clean.split(":");
+  if (!hoursRaw || !minutesRaw) return clean;
+  const hours = String(Number(hoursRaw)).padStart(2, "0");
+  const minutes = String(Number(minutesRaw)).padStart(2, "0");
+  return `${hours}:${minutes}`;
+}
+
 export function generateTimeSlots(
   startTime = "07:00",
   endTime = "19:40",
   intervalMinutes = 40
 ): string[] {
-  const [startHour, startMinute] = startTime.split(":").map(Number);
-  const [endHour, endMinute] = endTime.split(":").map(Number);
+  const [startHour, startMinute] = normalizeTimeSlot(startTime).split(":").map(Number);
+  const [endHour, endMinute] = normalizeTimeSlot(endTime).split(":").map(Number);
 
   const startTotal = startHour * 60 + startMinute;
   const endTotal = endHour * 60 + endMinute;

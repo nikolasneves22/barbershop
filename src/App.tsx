@@ -18,6 +18,7 @@ import {
 import {
   SHOP_CONFIG,
   generateTimeSlots,
+  normalizeTimeSlot,
   formatBRL,
   getActivePaymentMethods,
   buildWhatsappUrl,
@@ -78,22 +79,50 @@ function loadAppointmentsFromStorage(): Appointment[] {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return getDefaultAppointments();
 
-    return parsed.filter(
-      (item): item is Appointment =>
-        Boolean(
-          item &&
-            typeof item.id === "string" &&
-            typeof item.clientName === "string" &&
-            typeof item.date === "string" &&
-            typeof item.time === "string" &&
-            item.service &&
-            typeof item.service.name === "string" &&
-            typeof item.service.price === "number"
-        )
-    );
+    return parsed
+      .filter(
+        (item): item is Appointment =>
+          Boolean(
+            item &&
+              typeof item.id === "string" &&
+              typeof item.clientName === "string" &&
+              typeof item.date === "string" &&
+              typeof item.time === "string" &&
+              item.service &&
+              typeof item.service.name === "string" &&
+              typeof item.service.price === "number"
+          )
+      )
+      .map((item) => ({
+        ...item,
+        time: normalizeTimeSlot(item.time),
+      }));
   } catch {
     return getDefaultAppointments();
   }
+}
+
+function hasSlotConflict(
+  existingAppointments: Appointment[],
+  targetDate: string,
+  targetTime: string,
+  targetBarber: string
+): boolean {
+  const normalizedTargetTime = normalizeTimeSlot(targetTime);
+
+  return existingAppointments.some((appt) => {
+    if (appt.date !== targetDate) return false;
+    if (normalizeTimeSlot(appt.time) !== normalizedTargetTime) return false;
+
+    // Se qualquer um dos agendamentos for para "Qualquer Barbeiro Disponível"
+    // ou para o mesmo barbeiro escolhido, bloqueia para evitar choque na agenda.
+    const sameBarber = appt.barberName === targetBarber;
+    const generalSlot =
+      appt.barberName === "Qualquer Barbeiro Disponível" ||
+      targetBarber === "Qualquer Barbeiro Disponível";
+
+    return sameBarber || generalSlot;
+  });
 }
 
 function parseLocalDate(dateStr: string): Date {
@@ -167,24 +196,27 @@ export function App() {
 
   const activePayments = getActivePaymentMethods();
 
-  // Horários já ocupados na data escolhida
-  const bookedTimesForSelectedDate = useMemo(() => {
-    return new Set(
-      appointments
-        .filter((appt) => appt.date === selectedDate)
-        .map((appt) => appt.time)
-    );
-  }, [appointments, selectedDate]);
+  // Horários já ocupados na data e barbeiro escolhidos
+  const bookedTimesForSelectedSlot = useMemo(() => {
+    const occupied = new Set<string>();
+    for (const slot of AVAILABLE_TIMES) {
+      if (hasSlotConflict(appointments, selectedDate, slot, selectedBarber)) {
+        occupied.add(normalizeTimeSlot(slot));
+      }
+    }
+    return occupied;
+  }, [appointments, selectedDate, selectedBarber]);
 
-  // Garante que o horário selecionado nunca fique em um slot ocupado ao trocar de data
+  // Garante que o horário selecionado nunca fique em um slot ocupado ao trocar de data ou barbeiro
   useEffect(() => {
-    if (bookedTimesForSelectedDate.has(selectedTime)) {
+    const normalizedCurrent = normalizeTimeSlot(selectedTime);
+    if (!selectedTime || bookedTimesForSelectedSlot.has(normalizedCurrent)) {
       const nextFreeSlot = AVAILABLE_TIMES.find(
-        (slot) => !bookedTimesForSelectedDate.has(slot)
+        (slot) => !bookedTimesForSelectedSlot.has(normalizeTimeSlot(slot))
       );
       setSelectedTime(nextFreeSlot ?? "");
     }
-  }, [bookedTimesForSelectedDate, selectedTime]);
+  }, [bookedTimesForSelectedSlot, selectedTime]);
 
   // Métricas por Dia, Semana e Mês
   const stats = useMemo(() => {
@@ -216,7 +248,7 @@ export function App() {
 
     return [...list].sort((a, b) => {
       if (a.date !== b.date) return a.date.localeCompare(b.date);
-      return a.time.localeCompare(b.time);
+      return normalizeTimeSlot(a.time).localeCompare(normalizeTimeSlot(b.time));
     });
   }, [appointments, adminFilter]);
 
@@ -233,8 +265,15 @@ export function App() {
       return;
     }
 
-    if (!selectedTime || bookedTimesForSelectedDate.has(selectedTime)) {
-      alert("Esse horário já foi reservado para a data selecionada. Escolha outro horário disponível.");
+    const normalizedSlot = normalizeTimeSlot(selectedTime);
+
+    if (
+      !normalizedSlot ||
+      hasSlotConflict(appointments, selectedDate, normalizedSlot, selectedBarber)
+    ) {
+      alert(
+        "Esse horário já foi reservado para este dia e barbeiro. Escolha outro horário disponível."
+      );
       return;
     }
 
@@ -248,7 +287,7 @@ export function App() {
       service: selectedService,
       barberName: selectedBarber,
       date: selectedDate,
-      time: selectedTime,
+      time: normalizedSlot,
       paymentMethod: chosenPayment,
       status: "Agendado",
     };
@@ -335,7 +374,7 @@ export function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#0D0F12] text-[#F5F6FB] pb-24">
+    <div className="min-h-screen bg-[#0D0F12] text-[#F5F6FB] pb-24 flex flex-col">
       {/* Cabeçalho */}
       <header className="sticky top-0 z-30 backdrop-blur-md bg-[#0D0F12]/90 border-b border-[#28303F] px-4 py-4">
         <div className="max-w-5xl mx-auto flex items-center justify-between">
@@ -395,7 +434,7 @@ export function App() {
       </header>
 
       {/* Conteúdo Principal */}
-      <main className="max-w-5xl mx-auto px-4 pt-6">
+      <main className="max-w-5xl w-full mx-auto px-4 pt-6 flex-1">
         {/* TELA INICIAL */}
         {activeTab === "home" && (
           <div className="space-y-8">
@@ -630,16 +669,18 @@ export function App() {
                   />
                   <div className="grid grid-cols-4 sm:grid-cols-5 gap-2">
                     {AVAILABLE_TIMES.map((time) => {
-                      const isBooked = bookedTimesForSelectedDate.has(time);
-                      const isSelected = selectedTime === time && !isBooked;
+                      const normalizedSlot = normalizeTimeSlot(time);
+                      const isBooked = bookedTimesForSelectedSlot.has(normalizedSlot);
+                      const isSelected =
+                        normalizeTimeSlot(selectedTime) === normalizedSlot && !isBooked;
 
                       return (
                         <button
                           type="button"
                           key={time}
                           disabled={isBooked}
-                          onClick={() => setSelectedTime(time)}
-                          title={isBooked ? "Horário já reservado" : `Reservar às ${time}`}
+                          onClick={() => setSelectedTime(normalizedSlot)}
+                          title={isBooked ? "Horário já reservado" : `Reservar às ${normalizedSlot}`}
                           className={`py-2.5 px-2 rounded-lg font-mono text-xs sm:text-sm font-semibold border transition flex flex-col items-center justify-center ${
                             isBooked
                               ? "bg-[#12151B] text-[#525A6B] border-[#222834] line-through cursor-not-allowed opacity-60"
@@ -648,7 +689,7 @@ export function App() {
                               : "bg-[#161A22] text-white border-[#28303F] hover:border-[#E5A93C]/50 cursor-pointer"
                           }`}
                         >
-                          <span>{time}</span>
+                          <span>{normalizedSlot}</span>
                           {isBooked && (
                             <span className="text-[10px] font-sans no-underline text-[#EF4444]/80 mt-0.5">
                               Ocupado
@@ -917,6 +958,14 @@ export function App() {
           </div>
         )}
       </main>
+
+      {/* Rodapé com Autoria */}
+      <footer className="max-w-5xl w-full mx-auto px-4 pt-10 pb-4 text-center text-xs text-[#9CA3AF]">
+        <p>
+          {SHOP_CONFIG.shopName} • Desenvolvido por{" "}
+          <span className="text-[#E5A93C] font-semibold">{SHOP_CONFIG.author}</span>
+        </p>
+      </footer>
 
       {/* Barra Fixa Mobile */}
       <nav className="fixed bottom-0 inset-x-0 z-40 bg-[#161A22]/95 backdrop-blur-md border-t border-[#28303F] p-2.5 flex justify-around sm:hidden">
