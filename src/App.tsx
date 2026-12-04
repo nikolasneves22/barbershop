@@ -767,7 +767,7 @@ export function App() {
                 </div>
                 <h2 className="text-xl font-bold text-white">Painel do Proprietário</h2>
                 <p className="text-xs text-[#9CA3AF]">
-                  Digite o PIN de acesso (Padrão configurado: {SHOP_CONFIG.adminPin})
+                  Digite o PIN de acesso
                 </p>
                 <input
                   type="password"
