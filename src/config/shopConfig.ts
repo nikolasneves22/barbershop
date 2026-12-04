@@ -50,12 +50,12 @@ export interface ShopConfig {
 // EDITE APENAS ESTE OBJETO PARA CADA NOVA BARBEARIA CLIENTE
 // =========================================================================
 export const SHOP_CONFIG: ShopConfig = {
-  shopName: "Barbearia Imperial",
+  shopName: "Barbearia Novo Estilo",
   author: "Nikolas Neves",
   tagline: "Corte clássico, barba terapia e precisão artesanal",
   address: {
-    street: "Rua Coronel Prates, 450",
-    neighborhood: "Centro",
+    street: "Rua lagoa dos Bagres, 233",
+    neighborhood: "Carmelo",
     city: "Montes Claros",
     state: "MG",
   },
@@ -67,7 +67,7 @@ export const SHOP_CONFIG: ShopConfig = {
     enabled: true,
     keyType: "Celular",
     key: "38988449402",
-    beneficiaryName: "BARBEARIA IMPERIAL",
+    beneficiaryName: "BARBEARIA NOVO ESTILO",
   },
   paymentMethods: [
     {
@@ -96,11 +96,11 @@ export const SHOP_CONFIG: ShopConfig = {
     { id: "pigmentacao", name: "Pigmentação", duration: "25 min", price: 30 },
   ],
   barbers: [
-    { id: "carlos", name: "Mestre Carlos", specialty: "Corte Clássico & Navalha" },
+    { id: "Nikolas", name: "NIk do Corte", specialty: "Corte Clássico & Navalha" },
     { id: "lucas", name: "Lucas Navalha", specialty: "Degradê & Barba Terapia" },
-    { id: "rodrigo", name: "Rodrigo Fade", specialty: "Freestyle & Pigmentação" },
+    { id: "Joao", name: "JM", specialty: "Freestyle & Pigmentação" },
   ],
-  adminPin: "1234",
+  adminPin: "123456",
 };
 
 export function normalizeTimeSlot(timeStr: string): string {
