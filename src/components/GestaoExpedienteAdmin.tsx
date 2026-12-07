@@ -1,212 +1,311 @@
+import React, { useCallback, useEffect, useState } from "react";
+import { CalendarOff, Clock, Plus, Trash2, CalendarDays } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
-import { normalizeTimeSlot } from "../config/shopConfig";
-import type { ServiceItem } from "../config/shopConfig";
 import {
   listarBloqueiosExpediente,
-  filtrarHorariosDaData,
+  type BloqueioExpediente,
 } from "../lib/expediente";
 
-export interface Appointment {
-  id: string;
-  clientName: string;
-  clientPhone: string;
-  service: ServiceItem;
-  barberName: string;
-  date: string; // YYYY-MM-DD
-  time: string; // HH:MM
-  paymentMethod: string;
-  status: "Agendado" | "Concluído";
+interface GestaoExpedienteAdminProps {
+  onAtualizado?: () => void | Promise<void>;
 }
 
-interface AppointmentRow {
-  id: string;
-  client_name: string;
-  client_phone: string;
-  service_id: string;
-  service_name: string;
-  service_duration: string;
-  service_price: number;
-  barber_name: string;
-  appointment_date: string;
-  appointment_time: string;
-  payment_method: string;
-  status: "Agendado" | "Concluído";
+type ModoBloqueioUI = "folga_dia" | "saida_antecipada" | "dia_semana";
+
+interface BloqueioRegistroGenerico {
+  id?: string | number;
+  tipo?: string;
+  data?: string | null;
+  dia_semana?: number | null;
+  hora_corte?: string | null;
+  motivo?: string | null;
 }
 
-const LOCAL_FALLBACK_KEY = "sistema_barbearia_appointments_v1";
+const DIAS_SEMANA = [
+  { value: 0, label: "Domingo" },
+  { value: 1, label: "Segunda-feira" },
+  { value: 2, label: "Terça-feira" },
+  { value: 3, label: "Quarta-feira" },
+  { value: 4, label: "Quinta-feira" },
+  { value: 5, label: "Sexta-feira" },
+  { value: 6, label: "Sábado" },
+];
 
-function hasSupabaseConfig(): boolean {
-  return Boolean(
-    import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY
+function getHojeISO(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+export function GestaoExpedienteAdmin({ onAtualizado }: GestaoExpedienteAdminProps) {
+  const [bloqueios, setBloqueios] = useState<BloqueioExpediente[]>([]);
+  const [tipo, setTipo] = useState<ModoBloqueioUI>("folga_dia");
+  const [dataBloqueio, setDataBloqueio] = useState<string>(getHojeISO());
+  const [diaSemana, setDiaSemana] = useState<number>(0);
+  const [horaCorte, setHoraCorte] = useState<string>("14:00");
+  const [motivo, setMotivo] = useState<string>("");
+  const [salvando, setSalvando] = useState<boolean>(false);
+  const [carregando, setCarregando] = useState<boolean>(true);
+
+  const carregar = useCallback(async () => {
+    try {
+      const lista = await listarBloqueiosExpediente();
+      setBloqueios(lista);
+    } catch (err) {
+      console.error("Erro ao listar bloqueios de expediente:", err);
+    } finally {
+      setCarregando(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    carregar();
+  }, [carregar]);
+
+  const notificarAtualizacao = async () => {
+    await carregar();
+    if (onAtualizado) {
+      await onAtualizado();
+    }
+  };
+
+  const handleAdicionar = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (salvando) return;
+
+    setSalvando(true);
+    try {
+      const payload: Record<string, unknown> = {
+        tipo,
+        motivo: motivo.trim() || null,
+        data: tipo === "dia_semana" ? null : dataBloqueio,
+        dia_semana: tipo === "dia_semana" ? diaSemana : null,
+        hora_corte: tipo === "saida_antecipada" ? horaCorte : null,
+      };
+
+      const { error } = await supabase
+        .from("bloqueios_expediente")
+        .insert(payload);
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      setMotivo("");
+      await notificarAtualizacao();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Erro ao salvar bloqueio.";
+      alert(msg);
+    } finally {
+      setSalvando(false);
+    }
+  };
+
+  const handleRemover = async (id: string) => {
+    try {
+      const { error } = await supabase
+        .from("bloqueios_expediente")
+        .delete()
+        .eq("id", id);
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      await notificarAtualizacao();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Erro ao remover bloqueio.";
+      alert(msg);
+    }
+  };
+
+  const formatarDescricaoBloqueio = (item: BloqueioExpediente): string => {
+    const registro = item as unknown as BloqueioRegistroGenerico;
+
+    if (registro.tipo === "folga_dia") {
+      const dataFmt = registro.data
+        ? registro.data.split("-").reverse().join("/")
+        : "Data";
+      return `Folga no dia ${dataFmt}`;
+    }
+
+    if (registro.tipo === "saida_antecipada") {
+      const dataFmt = registro.data
+        ? registro.data.split("-").reverse().join("/")
+        : "Data";
+      return `Saída antecipada em ${dataFmt} a partir das ${registro.hora_corte || ""}`;
+    }
+
+    const nomeDia =
+      DIAS_SEMANA.find((d) => d.value === registro.dia_semana)?.label || "Dia fixo";
+    return `Fechado toda ${nomeDia}`;
+  };
+
+  return (
+    <section className="p-5 rounded-2xl bg-[#161A22] border border-[#28303F] space-y-5">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <h3 className="text-lg font-bold text-white flex items-center gap-2">
+            <CalendarOff className="w-5 h-5 text-[#E5A93C]" />
+            Gerenciamento Rápido de Expediente
+          </h3>
+          <p className="text-xs text-[#9CA3AF] mt-0.5">
+            Bloqueie folgas pontuais, saídas antecipadas ou dias fixos de fechamento.
+          </p>
+        </div>
+      </div>
+
+      <form
+        onSubmit={handleAdicionar}
+        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"
+      >
+        <div>
+          <label className="block text-xs text-[#9CA3AF] mb-1">Tipo de bloqueio</label>
+          <select
+            value={tipo}
+            onChange={(e) => setTipo(e.target.value as ModoBloqueioUI)}
+            className="w-full p-2.5 rounded-xl bg-[#0D0F12] border border-[#28303F] text-sm text-white outline-none focus:border-[#E5A93C]"
+          >
+            <option value="folga_dia">Folga no dia</option>
+            <option value="saida_antecipada">Sair mais cedo</option>
+            <option value="dia_semana">Dia fixo fechado</option>
+          </select>
+        </div>
+
+        {tipo === "dia_semana" ? (
+          <div>
+            <label className="block text-xs text-[#9CA3AF] mb-1">Dia da semana</label>
+            <select
+              value={diaSemana}
+              onChange={(e) => setDiaSemana(Number(e.target.value))}
+              className="w-full p-2.5 rounded-xl bg-[#0D0F12] border border-[#28303F] text-sm text-white outline-none focus:border-[#E5A93C]"
+            >
+              {DIAS_SEMANA.map((d) => (
+                <option key={d.value} value={d.value}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : (
+          <div>
+            <label className="block text-xs text-[#9CA3AF] mb-1">Data</label>
+            <input
+              type="date"
+              value={dataBloqueio}
+              onChange={(e) => setDataBloqueio(e.target.value)}
+              required
+              className="w-full p-2.5 rounded-xl bg-[#0D0F12] border border-[#28303F] text-sm text-white outline-none focus:border-[#E5A93C]"
+            />
+          </div>
+        )}
+
+        {tipo === "saida_antecipada" ? (
+          <div>
+            <label className="block text-xs text-[#9CA3AF] mb-1">Fechar a partir de</label>
+            <input
+              type="time"
+              value={horaCorte}
+              onChange={(e) => setHoraCorte(e.target.value)}
+              required
+              className="w-full p-2.5 rounded-xl bg-[#0D0F12] border border-[#28303F] text-sm text-white outline-none focus:border-[#E5A93C]"
+            />
+          </div>
+        ) : (
+          <div>
+            <label className="block text-xs text-[#9CA3AF] mb-1">Motivo (opcional)</label>
+            <input
+              type="text"
+              placeholder="Ex: Compromisso pessoal"
+              value={motivo}
+              onChange={(e) => setMotivo(e.target.value)}
+              className="w-full p-2.5 rounded-xl bg-[#0D0F12] border border-[#28303F] text-sm text-white placeholder-[#6B7280] outline-none focus:border-[#E5A93C]"
+            />
+          </div>
+        )}
+
+        <div className="flex items-end">
+          <button
+            type="submit"
+            disabled={salvando}
+            className="w-full py-2.5 px-4 rounded-xl bg-[#E5A93C] hover:bg-[#D99827] disabled:opacity-50 text-[#0D0F12] font-bold text-sm flex items-center justify-center gap-1.5 cursor-pointer transition"
+          >
+            <Plus className="w-4 h-4" />
+            {salvando ? "Salvando..." : "Bloquear"}
+          </button>
+        </div>
+      </form>
+
+      {tipo === "saida_antecipada" && (
+        <div>
+          <label className="block text-xs text-[#9CA3AF] mb-1">Motivo (opcional)</label>
+          <input
+            type="text"
+            placeholder="Ex: Saída antecipada"
+            value={motivo}
+            onChange={(e) => setMotivo(e.target.value)}
+            className="w-full p-2.5 rounded-xl bg-[#0D0F12] border border-[#28303F] text-sm text-white placeholder-[#6B7280] outline-none focus:border-[#E5A93C]"
+          />
+        </div>
+      )}
+
+      {/* Lista de Bloqueios Ativos */}
+      <div className="space-y-2">
+        <p className="text-xs font-semibold uppercase tracking-wider text-[#9CA3AF]">
+          Bloqueios Ativos ({bloqueios.length})
+        </p>
+
+        {carregando ? (
+          <p className="text-xs text-[#9CA3AF] py-3">Carregando bloqueios...</p>
+        ) : bloqueios.length === 0 ? (
+          <p className="text-xs text-[#9CA3AF] py-3">
+            Nenhum bloqueio de expediente cadastrado.
+          </p>
+        ) : (
+          <div className="divide-y divide-[#28303F] rounded-xl bg-[#0D0F12] border border-[#28303F]">
+            {bloqueios.map((item, idx) => {
+              const registro = item as unknown as BloqueioRegistroGenerico;
+              const itemId = String(registro.id ?? idx);
+
+              return (
+                <div
+                  key={itemId}
+                  className="p-3 flex items-center justify-between gap-3 text-sm"
+                >
+                  <div className="flex items-center gap-2.5">
+                    {registro.tipo === "saida_antecipada" ? (
+                      <Clock className="w-4 h-4 text-[#E5A93C] shrink-0" />
+                    ) : (
+                      <CalendarDays className="w-4 h-4 text-[#E5A93C] shrink-0" />
+                    )}
+                    <div>
+                      <p className="font-medium text-white">
+                        {formatarDescricaoBloqueio(item)}
+                      </p>
+                      {registro.motivo && (
+                        <p className="text-xs text-[#9CA3AF]">{registro.motivo}</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleRemover(itemId)}
+                    title="Remover bloqueio"
+                    className="p-1.5 rounded-lg bg-[#161A22] hover:bg-[#3B151A] text-[#9CA3AF] hover:text-[#F87171] border border-[#28303F] transition cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </section>
   );
 }
 
-function mapRowToAppointment(row: AppointmentRow): Appointment {
-  return {
-    id: row.id,
-    clientName: row.client_name,
-    clientPhone: row.client_phone,
-    service: {
-      id: row.service_id,
-      name: row.service_name,
-      duration: row.service_duration,
-      price: Number(row.service_price),
-    },
-    barberName: row.barber_name,
-    date: row.appointment_date,
-    time: normalizeTimeSlot(row.appointment_time),
-    paymentMethod: row.payment_method,
-    status: row.status,
-  };
-}
-
-export async function fetchAppointments(): Promise<Appointment[]> {
-  if (!hasSupabaseConfig()) {
-    try {
-      const raw = window.localStorage.getItem(LOCAL_FALLBACK_KEY);
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  }
-
-  const { data, error } = await supabase
-    .from("appointments")
-    .select("*")
-    .order("appointment_date", { ascending: true })
-    .order("appointment_time", { ascending: true });
-
-  if (error) {
-    throw new Error(`Erro ao carregar agendamentos: ${error.message}`);
-  }
-
-  return (data as AppointmentRow[]).map(mapRowToAppointment);
-}
-
-export async function createAppointmentInDb(
-  appt: Omit<Appointment, "id">
-): Promise<Appointment> {
-  const normalizedTime = normalizeTimeSlot(appt.time);
-
-  // Valida bloqueios de folga, saída antecipada e dias fixos no expediente
-  if (hasSupabaseConfig()) {
-    const bloqueios = await listarBloqueiosExpediente();
-    const disponibilidade = filtrarHorariosDaData(
-      appt.date,
-      [normalizedTime],
-      bloqueios
-    );
-
-    const slotLiberado =
-      !disponibilidade.diaFechado &&
-      disponibilidade.horariosPermitidos.some(
-        (slot) => normalizeTimeSlot(slot) === normalizedTime
-      );
-
-    if (!slotLiberado) {
-      throw new Error(
-        disponibilidade.motivoFechamento ||
-          "Este dia ou horário está bloqueado no expediente."
-      );
-    }
-  }
-
-  if (!hasSupabaseConfig()) {
-    const created: Appointment = {
-      ...appt,
-      id: String(Date.now()),
-      time: normalizedTime,
-    };
-    const current = await fetchAppointments();
-    const updated = [...current, created];
-    window.localStorage.setItem(LOCAL_FALLBACK_KEY, JSON.stringify(updated));
-    return created;
-  }
-
-  // Checagem final no banco antes de inserir para evitar condição de corrida
-  const { data: existingRows, error: checkError } = await supabase
-    .from("appointments")
-    .select("id, barber_name, appointment_time")
-    .eq("appointment_date", appt.date);
-
-  if (checkError) {
-    throw new Error(`Erro ao validar disponibilidade: ${checkError.message}`);
-  }
-
-  const hasConflict = (existingRows || []).some((row) => {
-    if (normalizeTimeSlot(row.appointment_time) !== normalizedTime) return false;
-    const sameBarber = row.barber_name === appt.barberName;
-    const generalSlot =
-      row.barber_name === "Qualquer Barbeiro Disponível" ||
-      appt.barberName === "Qualquer Barbeiro Disponível";
-    return sameBarber || generalSlot;
-  });
-
-  if (hasConflict) {
-    throw new Error(
-      "Este horário acabou de ser reservado por outro cliente. Escolha outro horário."
-    );
-  }
-
-  const { data, error } = await supabase
-    .from("appointments")
-    .insert({
-      client_name: appt.clientName,
-      client_phone: appt.clientPhone,
-      service_id: appt.service.id,
-      service_name: appt.service.name,
-      service_duration: appt.service.duration,
-      service_price: appt.service.price,
-      barber_name: appt.barberName,
-      appointment_date: appt.date,
-      appointment_time: normalizedTime,
-      payment_method: appt.paymentMethod,
-      status: appt.status,
-    })
-    .select("*")
-    .single();
-
-  if (error) {
-    throw new Error(`Erro ao salvar agendamento: ${error.message}`);
-  }
-
-  return mapRowToAppointment(data as AppointmentRow);
-}
-
-export async function updateAppointmentStatusInDb(
-  id: string,
-  status: "Agendado" | "Concluído"
-): Promise<void> {
-  if (!hasSupabaseConfig()) {
-    const current = await fetchAppointments();
-    const updated = current.map((item) =>
-      item.id === id ? { ...item, status } : item
-    );
-    window.localStorage.setItem(LOCAL_FALLBACK_KEY, JSON.stringify(updated));
-    return;
-  }
-
-  const { error } = await supabase
-    .from("appointments")
-    .update({ status })
-    .eq("id", id);
-
-  if (error) {
-    throw new Error(`Erro ao atualizar status: ${error.message}`);
-  }
-}
-
-export async function deleteAppointmentInDb(id: string): Promise<void> {
-  if (!hasSupabaseConfig()) {
-    const current = await fetchAppointments();
-    const updated = current.filter((item) => item.id !== id);
-    window.localStorage.setItem(LOCAL_FALLBACK_KEY, JSON.stringify(updated));
-    return;
-  }
-
-  const { error } = await supabase.from("appointments").delete().eq("id", id);
-
-  if (error) {
-    throw new Error(`Erro ao remover agendamento: ${error.message}`);
-  }
-}
+export default GestaoExpedienteAdmin;
