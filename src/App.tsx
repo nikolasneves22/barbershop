@@ -36,10 +36,17 @@ import {
   deleteAppointmentInDb,
 } from "./services/appointmentsService";
 import type { Appointment } from "./services/appointmentsService";
+import {
+  listarBloqueiosExpediente,
+  filtrarHorariosDaData,
+} from "./lib/expediente";
+import type { BloqueioExpediente } from "./lib/expediente";
+import { GestaoExpedienteAdmin } from "./components/GestaoExpedienteAdmin";
 
 type AdminFilter = "day" | "week" | "month" | "all";
 
-const AVAILABLE_TIMES = generateTimeSlots("07:00", "19:40", 40);
+const AVAILABLE_TIMES: string[] =
+  generateTimeSlots("07:00", "19:40", 40) ?? [];
 
 function getLocalDateISO(offsetDays = 0): string {
   const date = new Date();
@@ -126,12 +133,22 @@ export function App() {
   const [copiedPix, setCopiedPix] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
-  // Estados do Painel Admin e Agenda Compartilhada
+  // Estados do Painel Admin, Expediente e Agenda Compartilhada
   const [pinInput, setPinInput] = useState<string>("");
   const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(false);
   const [adminFilter, setAdminFilter] = useState<AdminFilter>("all");
   const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [bloqueiosExpediente, setBloqueiosExpediente] = useState<BloqueioExpediente[]>([]);
   const [isLoadingAppointments, setIsLoadingAppointments] = useState<boolean>(true);
+
+  const loadExpediente = useCallback(async () => {
+    try {
+      const lista = await listarBloqueiosExpediente();
+      setBloqueiosExpediente(lista);
+    } catch (err) {
+      console.error("Erro ao carregar bloqueios de expediente:", err);
+    }
+  }, []);
 
   const loadAllAppointments = useCallback(async () => {
     try {
@@ -146,13 +163,14 @@ export function App() {
 
   useEffect(() => {
     loadAllAppointments();
+    loadExpediente();
 
     if (!import.meta.env.VITE_SUPABASE_URL || !import.meta.env.VITE_SUPABASE_ANON_KEY) {
       return;
     }
 
     const channel = supabase
-      .channel("appointments-realtime")
+      .channel("appointments-and-expediente-realtime")
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "appointments" },
@@ -160,14 +178,25 @@ export function App() {
           loadAllAppointments();
         }
       )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "bloqueios_expediente" },
+        () => {
+          loadExpediente();
+        }
+      )
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [loadAllAppointments]);
+  }, [loadAllAppointments, loadExpediente]);
 
   const activePayments = getActivePaymentMethods();
+
+  const disponibilidadeDia = useMemo(() => {
+    return filtrarHorariosDaData(selectedDate, AVAILABLE_TIMES, bloqueiosExpediente);
+  }, [selectedDate, bloqueiosExpediente]);
 
   const bookedTimesForSelectedSlot = useMemo(() => {
     const occupied = new Set<string>();
@@ -180,14 +209,27 @@ export function App() {
   }, [appointments, selectedDate, selectedBarber]);
 
   useEffect(() => {
+    if (disponibilidadeDia.diaFechado) {
+      setSelectedTime("");
+      return;
+    }
+
     const normalizedCurrent = normalizeTimeSlot(selectedTime);
-    if (!selectedTime || bookedTimesForSelectedSlot.has(normalizedCurrent)) {
-      const nextFreeSlot = AVAILABLE_TIMES.find(
+    const isAllowedByExpediente = disponibilidadeDia.horariosPermitidos.some(
+      (slot) => normalizeTimeSlot(slot) === normalizedCurrent
+    );
+
+    if (
+      !selectedTime ||
+      !isAllowedByExpediente ||
+      bookedTimesForSelectedSlot.has(normalizedCurrent)
+    ) {
+      const nextFreeSlot = disponibilidadeDia.horariosPermitidos.find(
         (slot) => !bookedTimesForSelectedSlot.has(normalizeTimeSlot(slot))
       );
-      setSelectedTime(nextFreeSlot ?? "");
+      setSelectedTime(nextFreeSlot ? normalizeTimeSlot(nextFreeSlot) : "");
     }
-  }, [bookedTimesForSelectedSlot, selectedTime]);
+  }, [disponibilidadeDia, bookedTimesForSelectedSlot, selectedTime]);
 
   const stats = useMemo(() => {
     const now = new Date();
@@ -237,6 +279,19 @@ export function App() {
     }
 
     const normalizedSlot = normalizeTimeSlot(selectedTime);
+    const allowedInExpediente =
+      !disponibilidadeDia.diaFechado &&
+      disponibilidadeDia.horariosPermitidos.some(
+        (slot) => normalizeTimeSlot(slot) === normalizedSlot
+      );
+
+    if (!allowedInExpediente) {
+      alert(
+        disponibilidadeDia.motivoFechamento ||
+          "Esse dia ou horário está indisponível no expediente."
+      );
+      return;
+    }
 
     if (
       !normalizedSlot ||
@@ -312,7 +367,7 @@ export function App() {
 
   const handleRefreshAppointments = async () => {
     setIsLoadingAppointments(true);
-    await loadAllAppointments();
+    await Promise.all([loadAllAppointments(), loadExpediente()]);
   };
 
   const handleSendBookingWhatsapp = (appt: Appointment) => {
@@ -651,7 +706,7 @@ export function App() {
                       3. Data e Horário (A cada 40 min)
                     </label>
                     <span className="text-[11px] text-[#9CA3AF]">
-                      Horários ocupados ficam bloqueados para todos
+                      Horários ocupados ou bloqueados ficam indisponíveis
                     </span>
                   </div>
                   <input
@@ -660,38 +715,48 @@ export function App() {
                     onChange={(e) => setSelectedDate(e.target.value)}
                     className="w-full p-3.5 rounded-xl bg-[#161A22] border border-[#28303F] text-white focus:border-[#E5A93C] outline-none"
                   />
-                  <div className="grid grid-cols-4 sm:grid-cols-5 gap-2">
-                    {AVAILABLE_TIMES.map((time) => {
-                      const normalizedSlot = normalizeTimeSlot(time);
-                      const isBooked = bookedTimesForSelectedSlot.has(normalizedSlot);
-                      const isSelected =
-                        normalizeTimeSlot(selectedTime) === normalizedSlot && !isBooked;
 
-                      return (
-                        <button
-                          type="button"
-                          key={time}
-                          disabled={isBooked}
-                          onClick={() => setSelectedTime(normalizedSlot)}
-                          title={isBooked ? "Horário já reservado" : `Reservar às ${normalizedSlot}`}
-                          className={`py-2.5 px-2 rounded-lg font-mono text-xs sm:text-sm font-semibold border transition flex flex-col items-center justify-center ${
-                            isBooked
-                              ? "bg-[#12151B] text-[#525A6B] border-[#222834] line-through cursor-not-allowed opacity-60"
-                              : isSelected
-                              ? "bg-[#E5A93C] text-[#0D0F12] border-[#E5A93C] cursor-pointer"
-                              : "bg-[#161A22] text-white border-[#28303F] hover:border-[#E5A93C]/50 cursor-pointer"
-                          }`}
-                        >
-                          <span>{normalizedSlot}</span>
-                          {isBooked && (
-                            <span className="text-[10px] font-sans no-underline text-[#EF4444]/80 mt-0.5">
-                              Ocupado
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {disponibilidadeDia.diaFechado ? (
+                    <div className="p-4 rounded-xl bg-[#2A1418] border border-[#EF4444]/40 text-sm text-[#FCA5A5]">
+                      <p className="font-semibold text-white">Sem atendimento nesta data</p>
+                      {disponibilidadeDia.motivoFechamento && (
+                        <p className="text-xs mt-1">{disponibilidadeDia.motivoFechamento}</p>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-4 sm:grid-cols-5 gap-2">
+                      {disponibilidadeDia.horariosPermitidos.map((time) => {
+                        const normalizedSlot = normalizeTimeSlot(time);
+                        const isBooked = bookedTimesForSelectedSlot.has(normalizedSlot);
+                        const isSelected =
+                          normalizeTimeSlot(selectedTime) === normalizedSlot && !isBooked;
+
+                        return (
+                          <button
+                            type="button"
+                            key={time}
+                            disabled={isBooked}
+                            onClick={() => setSelectedTime(normalizedSlot)}
+                            title={isBooked ? "Horário já reservado" : `Reservar às ${normalizedSlot}`}
+                            className={`py-2.5 px-2 rounded-lg font-mono text-xs sm:text-sm font-semibold border transition flex flex-col items-center justify-center ${
+                              isBooked
+                                ? "bg-[#12151B] text-[#525A6B] border-[#222834] line-through cursor-not-allowed opacity-60"
+                                : isSelected
+                                ? "bg-[#E5A93C] text-[#0D0F12] border-[#E5A93C] cursor-pointer"
+                                : "bg-[#161A22] text-white border-[#28303F] hover:border-[#E5A93C]/50 cursor-pointer"
+                            }`}
+                          >
+                            <span>{normalizedSlot}</span>
+                            {isBooked && (
+                              <span className="text-[10px] font-sans no-underline text-[#EF4444]/80 mt-0.5">
+                                Ocupado
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 {/* Passo 4: Dados e Pagamento */}
@@ -740,11 +805,13 @@ export function App() {
 
                 <button
                   type="submit"
-                  disabled={!selectedTime || isSubmitting}
+                  disabled={!selectedTime || isSubmitting || disponibilidadeDia.diaFechado}
                   className="w-full py-4 rounded-xl bg-[#E5A93C] hover:bg-[#D99827] disabled:opacity-50 disabled:cursor-not-allowed text-[#0D0F12] font-bold text-base transition cursor-pointer"
                 >
                   {isSubmitting
                     ? "Reservando horário..."
+                    : disponibilidadeDia.diaFechado
+                    ? "Sem atendimento nesta data"
                     : selectedTime
                     ? `Confirmar Agendamento (${selectedTime}) • ${formatBRL(selectedService.price)}`
                     : "Sem horários disponíveis nesta data"}
@@ -812,6 +879,9 @@ export function App() {
                     </button>
                   </div>
                 </div>
+
+                {/* Controle Rápido de Folgas, Sair Mais Cedo e Dias Fixos */}
+                <GestaoExpedienteAdmin onAtualizado={loadExpediente} />
 
                 {/* Contadores por Dia, Semana e Mês */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

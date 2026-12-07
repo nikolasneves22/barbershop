@@ -1,6 +1,10 @@
 import { supabase } from "../lib/supabaseClient";
 import { normalizeTimeSlot } from "../config/shopConfig";
 import type { ServiceItem } from "../config/shopConfig";
+import {
+  listarBloqueiosExpediente,
+  filtrarHorariosDaData,
+} from "../lib/expediente";
 
 export interface Appointment {
   id: string;
@@ -83,6 +87,29 @@ export async function createAppointmentInDb(
   appt: Omit<Appointment, "id">
 ): Promise<Appointment> {
   const normalizedTime = normalizeTimeSlot(appt.time);
+
+  // Valida bloqueios de folga, saída antecipada e dias fixos no expediente
+  if (hasSupabaseConfig()) {
+    const bloqueios = await listarBloqueiosExpediente();
+    const disponibilidade = filtrarHorariosDaData(
+      appt.date,
+      [normalizedTime],
+      bloqueios
+    );
+
+    const slotLiberado =
+      !disponibilidade.diaFechado &&
+      disponibilidade.horariosPermitidos.some(
+        (slot) => normalizeTimeSlot(slot) === normalizedTime
+      );
+
+    if (!slotLiberado) {
+      throw new Error(
+        disponibilidade.motivoFechamento ||
+          "Este dia ou horário está bloqueado no expediente."
+      );
+    }
+  }
 
   if (!hasSupabaseConfig()) {
     const created: Appointment = {
