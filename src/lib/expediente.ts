@@ -1,83 +1,155 @@
-import { supabase } from './supabaseClient';
+import { supabase } from "./supabaseClient";
 
-export type TipoBloqueio = 'dia_inteiro' | 'ate_hora' | 'dia_semana';
+export type TipoBloqueioExpediente =
+  | "dia_inteiro"
+  | "ate_horario"
+  | "dia_semana";
 
 export interface BloqueioExpediente {
   id: string;
-  tipo: TipoBloqueio;
+  tipo: TipoBloqueioExpediente;
   data_especifica: string | null;
   dia_semana: number | null;
   hora_limite: string | null;
   rotulo: string;
-  criado_em: string;
+  criado_em?: string;
+}
+
+export interface DisponibilidadeDia {
+  diaFechado: boolean;
+  motivoFechamento?: string;
+  horariosPermitidos: string[];
 }
 
 export const DIAS_SEMANA_PT = [
-  { valor: 0, nome: 'Domingo' },
-  { valor: 1, nome: 'Segunda' },
-  { valor: 2, nome: 'Terça' },
-  { valor: 3, nome: 'Quarta' },
-  { valor: 4, nome: 'Quinta' },
-  { valor: 5, nome: 'Sexta' },
-  { valor: 6, nome: 'Sábado' },
+  { valor: 0, nome: "Domingo" },
+  { valor: 1, nome: "Segunda-feira" },
+  { valor: 2, nome: "Terça-feira" },
+  { valor: 3, nome: "Quarta-feira" },
+  { valor: 4, nome: "Quinta-feira" },
+  { valor: 5, nome: "Sexta-feira" },
+  { valor: 6, nome: "Sábado" },
 ];
 
-export function obterDiaSemanaLocal(dataISO: string): number {
-  const [ano, mes, dia] = dataISO.split('-').map(Number);
-  return new Date(ano, mes - 1, dia).getDay();
+function horaParaMinutos(hora: string): number {
+  const limpo = hora.trim().slice(0, 5);
+  const [h, m] = limpo.split(":").map(Number);
+  return (h || 0) * 60 + (m || 0);
 }
 
-export function horaParaMinutos(hora: string): number {
-  const partes = hora.split(':').map(Number);
-  return (partes[0] || 0) * 60 + (partes[1] || 0);
+function normalizarHoraLimite(hora: string): string {
+  const limpo = hora.trim();
+  if (/^\d{2}:\d{2}$/.test(limpo)) {
+    return `${limpo}:00`;
+  }
+  return limpo;
+}
+
+function formatarDataBR(dataISO: string): string {
+  const partes = dataISO.split("-");
+  if (partes.length !== 3) return dataISO;
+  return `${partes[2]}/${partes[1]}/${partes[0]}`;
+}
+
+function obterDiaSemanaLocal(dataISO: string): number {
+  const [ano, mes, dia] = dataISO.split("-").map(Number);
+  return new Date(ano, (mes || 1) - 1, dia || 1).getDay();
+}
+
+function mapearLinhaBanco(row: Record<string, unknown>): BloqueioExpediente {
+  const rotuloBanco =
+    typeof row["rótulo"] === "string"
+      ? row["rótulo"]
+      : typeof row["rotulo"] === "string"
+      ? row["rotulo"]
+      : "Bloqueio de expediente";
+
+  return {
+    id: String(row["id"] ?? ""),
+    tipo: (row["tipo"] as TipoBloqueioExpediente) || "dia_inteiro",
+    data_especifica:
+      typeof row["data_especifica"] === "string" ? row["data_especifica"] : null,
+    dia_semana:
+      typeof row["dia_semana"] === "number" ? row["dia_semana"] : null,
+    hora_limite:
+      typeof row["hora_limite"] === "string"
+        ? String(row["hora_limite"]).slice(0, 5)
+        : null,
+    rotulo: rotuloBanco,
+    criado_em: typeof row["criado_em"] === "string" ? row["criado_em"] : undefined,
+  };
 }
 
 export async function listarBloqueiosExpediente(): Promise<BloqueioExpediente[]> {
   const { data, error } = await supabase
-    .from('bloqueios_expediente')
-    .select('*')
-    .order('criado_em', { ascending: false });
+    .from("bloqueios_expediente")
+    .select("*");
 
-  if (error) throw error;
-  return (data ?? []) as BloqueioExpediente[];
+  if (error) {
+    throw new Error(`Erro ao listar bloqueios de expediente: ${error.message}`);
+  }
+
+  return (data || []).map((item) =>
+    mapearLinhaBanco(item as Record<string, unknown>)
+  );
 }
 
 export async function bloquearDiaInteiro(
   dataISO: string,
-  motivoExtra?: string
-): Promise<void> {
-  const dataFormatada = dataISO.split('-').reverse().join('/');
-  const rotulo = motivoExtra?.trim()
-    ? `${dataFormatada} • Folga (${motivoExtra.trim()})`
-    : `${dataFormatada} • Dia inteiro bloqueado`;
+  motivo?: string
+): Promise<BloqueioExpediente> {
+  const motivoLimpo = motivo?.trim();
+  const rotulo = motivoLimpo
+    ? `Folga em ${formatarDataBR(dataISO)} — ${motivoLimpo}`
+    : `Folga em ${formatarDataBR(dataISO)} (dia inteiro)`;
 
-  const { error } = await supabase.from('bloqueios_expediente').insert({
-    tipo: 'dia_inteiro',
+  const payload = {
+    tipo: "dia_inteiro",
     data_especifica: dataISO,
     dia_semana: null,
     hora_limite: null,
-    rotulo,
-  });
+    "rótulo": rotulo,
+  };
 
-  if (error) throw error;
+  const { data, error } = await supabase
+    .from("bloqueios_expediente")
+    .insert(payload)
+    .select("*")
+    .single();
+
+  if (error) {
+    throw new Error(`Erro ao bloquear dia inteiro: ${error.message}`);
+  }
+
+  return mapearLinhaBanco(data as Record<string, unknown>);
 }
 
 export async function bloquearAposHorario(
   dataISO: string,
-  horaLimiteHHMM: string
-): Promise<void> {
-  const dataFormatada = dataISO.split('-').reverse().join('/');
-  const rotulo = `${dataFormatada} • Trabalha só até ${horaLimiteHHMM}`;
+  horaLimite: string
+): Promise<BloqueioExpediente> {
+  const horaFormatada = horaLimite.trim().slice(0, 5);
+  const rotulo = `Saída às ${horaFormatada} em ${formatarDataBR(dataISO)}`;
 
-  const { error } = await supabase.from('bloqueios_expediente').insert({
-    tipo: 'ate_hora',
+  const payload = {
+    tipo: "ate_horario",
     data_especifica: dataISO,
     dia_semana: null,
-    hora_limite: `${horaLimiteHHMM}:00`,
-    rotulo,
-  });
+    hora_limite: normalizarHoraLimite(horaFormatada),
+    "rótulo": rotulo,
+  };
 
-  if (error) throw error;
+  const { data, error } = await supabase
+    .from("bloqueios_expediente")
+    .insert(payload)
+    .select("*")
+    .single();
+
+  if (error) {
+    throw new Error(`Erro ao limitar horário do dia: ${error.message}`);
+  }
+
+  return mapearLinhaBanco(data as Record<string, unknown>);
 }
 
 export async function alternarDiaSemanaFixo(
@@ -85,101 +157,116 @@ export async function alternarDiaSemanaFixo(
   bloquear: boolean,
   bloqueiosAtuais: BloqueioExpediente[]
 ): Promise<void> {
-  const existente = bloqueiosAtuais.find(
-    (b) => b.tipo === 'dia_semana' && b.dia_semana === diaSemana
+  const existentes = bloqueiosAtuais.filter(
+    (b) => b.tipo === "dia_semana" && b.dia_semana === diaSemana
   );
 
-  if (bloquear && !existente) {
-    const infoDia = DIAS_SEMANA_PT.find((d) => d.valor === diaSemana);
-    const { error } = await supabase.from('bloqueios_expediente').insert({
-      tipo: 'dia_semana',
-      data_especifica: null,
-      dia_semana: diaSemana,
-      hora_limite: null,
-      rotulo: `Todo(a) ${infoDia?.nome ?? 'Dia'} • Fechado`,
-    });
-    if (error) throw error;
+  if (!bloquear) {
+    for (const item of existentes) {
+      await removerBloqueioExpediente(item.id);
+    }
+    return;
   }
 
-  if (!bloquear && existente) {
-    const { error } = await supabase
-      .from('bloqueios_expediente')
-      .delete()
-      .eq('id', existente.id);
-    if (error) throw error;
+  if (existentes.length > 0) {
+    return;
+  }
+
+  const nomeDia =
+    DIAS_SEMANA_PT.find((d) => d.valor === diaSemana)?.nome ||
+    `Dia ${diaSemana}`;
+
+  const payload = {
+    tipo: "dia_semana",
+    data_especifica: null,
+    dia_semana: diaSemana,
+    hora_limite: null,
+    "rótulo": `${nomeDia} fechado (fixo)`,
+  };
+
+  const { error } = await supabase
+    .from("bloqueios_expediente")
+    .insert(payload);
+
+  if (error) {
+    throw new Error(`Erro ao bloquear dia da semana: ${error.message}`);
   }
 }
 
 export async function removerBloqueioExpediente(id: string): Promise<void> {
   const { error } = await supabase
-    .from('bloqueios_expediente')
+    .from("bloqueios_expediente")
     .delete()
-    .eq('id', id);
+    .eq("id", id);
 
-  if (error) throw error;
-}
-
-export interface ResultadoDisponibilidadeDia {
-  diaFechado: boolean;
-  motivoFechamento?: string;
-  horariosPermitidos: string[];
+  if (error) {
+    throw new Error(`Erro ao remover bloqueio: ${error.message}`);
+  }
 }
 
 export function filtrarHorariosDaData(
   dataISO: string,
   horariosBase: string[],
   bloqueios: BloqueioExpediente[]
-): ResultadoDisponibilidadeDia {
+): DisponibilidadeDia {
   if (!dataISO) {
-    return { diaFechado: false, horariosPermitidos: horariosBase };
+    return {
+      diaFechado: false,
+      horariosPermitidos: [...horariosBase],
+    };
   }
 
   const diaSemana = obterDiaSemanaLocal(dataISO);
 
-  const bloqueioDiaInteiro = bloqueios.find(
-    (b) => b.tipo === 'dia_inteiro' && b.data_especifica === dataISO
+  const bloqueioDiaFixo = bloqueios.find(
+    (b) => b.tipo === "dia_semana" && b.dia_semana === diaSemana
   );
-  if (bloqueioDiaInteiro) {
+  if (bloqueioDiaFixo) {
     return {
       diaFechado: true,
-      motivoFechamento: bloqueioDiaInteiro.rotulo,
+      motivoFechamento: bloqueioDiaFixo.rotulo,
       horariosPermitidos: [],
     };
   }
 
-  const bloqueioSemana = bloqueios.find(
-    (b) => b.tipo === 'dia_semana' && b.dia_semana === diaSemana
+  const bloqueioDataInteira = bloqueios.find(
+    (b) => b.tipo === "dia_inteiro" && b.data_especifica === dataISO
   );
-  if (bloqueioSemana) {
+  if (bloqueioDataInteira) {
     return {
       diaFechado: true,
-      motivoFechamento: bloqueioSemana.rotulo,
+      motivoFechamento: bloqueioDataInteira.rotulo,
       horariosPermitidos: [],
     };
   }
 
-  const bloqueioAteHora = bloqueios.find(
-    (b) =>
-      b.tipo === 'ate_hora' &&
-      b.data_especifica === dataISO &&
-      Boolean(b.hora_limite)
-  );
+  const limitesHorario = bloqueios
+    .filter(
+      (b) =>
+        b.tipo === "ate_horario" &&
+        b.data_especifica === dataISO &&
+        Boolean(b.hora_limite)
+    )
+    .map((b) => horaParaMinutos(b.hora_limite as string));
 
-  if (bloqueioAteHora && bloqueioAteHora.hora_limite) {
-    const limiteMinutos = horaParaMinutos(bloqueioAteHora.hora_limite);
-    const filtrados = horariosBase.filter(
-      (slot) => horaParaMinutos(slot) < limiteMinutos
-    );
+  if (limitesHorario.length === 0) {
     return {
-      diaFechado: filtrados.length === 0,
-      motivoFechamento:
-        filtrados.length === 0 ? bloqueioAteHora.rotulo : undefined,
-      horariosPermitidos: filtrados,
+      diaFechado: false,
+      horariosPermitidos: [...horariosBase],
     };
   }
+
+  const limiteMaisRestrito = Math.min(...limitesHorario);
+  const horariosPermitidos = horariosBase.filter(
+    (slot) => horaParaMinutos(slot) <= limiteMaisRestrito
+  );
 
   return {
-    diaFechado: false,
-    horariosPermitidos: horariosBase,
+    diaFechado: horariosPermitidos.length === 0,
+    motivoFechamento:
+      horariosPermitidos.length === 0
+        ? "Sem horários disponíveis após o limite configurado para este dia."
+        : undefined,
+    horariosPermitidos,
   };
 }
