@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { CalendarOff, Clock, Plus, Trash2, CalendarDays } from "lucide-react";
-import { supabase } from "../lib/supabaseClient";
 import {
   DIAS_SEMANA_PT,
   listarBloqueiosExpediente,
+  bloquearDiaInteiro,
+  bloquearAposHorario,
+  alternarDiaSemanaFixo,
+  removerBloqueioExpediente,
   type BloqueioExpediente,
 } from "../lib/expediente";
 
@@ -11,7 +14,7 @@ interface GestaoExpedienteAdminProps {
   onAtualizado?: () => void | Promise<void>;
 }
 
-type ModoBloqueioUI = "folga_dia" | "saida_antecipada" | "dia_semana";
+type ModoBloqueioUI = "dia_inteiro" | "ate_horario" | "dia_semana";
 
 function getHojeISO(): string {
   const d = new Date();
@@ -21,14 +24,9 @@ function getHojeISO(): string {
   return `${y}-${m}-${day}`;
 }
 
-function normalizarHoraPostgres(hora: string): string {
-  const limpa = hora.trim().slice(0, 5);
-  return /^\d{2}:\d{2}$/.test(limpa) ? `${limpa}:00` : limpa;
-}
-
 export function GestaoExpedienteAdmin({ onAtualizado }: GestaoExpedienteAdminProps) {
   const [bloqueios, setBloqueios] = useState<BloqueioExpediente[]>([]);
-  const [tipo, setTipo] = useState<ModoBloqueioUI>("folga_dia");
+  const [tipo, setTipo] = useState<ModoBloqueioUI>("dia_inteiro");
   const [dataBloqueio, setDataBloqueio] = useState<string>(getHojeISO());
   const [diaSemana, setDiaSemana] = useState<number>(0);
   const [horaCorte, setHoraCorte] = useState<string>("14:00");
@@ -64,35 +62,12 @@ export function GestaoExpedienteAdmin({ onAtualizado }: GestaoExpedienteAdminPro
 
     setSalvando(true);
     try {
-      const motivoLimpo = motivo.trim();
-      const dataFmt = dataBloqueio ? dataBloqueio.split("-").reverse().join("/") : "";
-      const horaFmt = horaCorte.trim().slice(0, 5);
-      const nomeDia =
-        DIAS_SEMANA_PT.find((d) => d.valor === diaSemana)?.label || "Dia fixo";
-
-      const rotuloBase =
-        tipo === "folga_dia"
-          ? `Folga no dia ${dataFmt}`
-          : tipo === "saida_antecipada"
-          ? `Saída antecipada em ${dataFmt} até ${horaFmt}`
-          : `Fechado toda ${nomeDia}`;
-
-      const rotuloFinal = motivoLimpo ? `${rotuloBase} — ${motivoLimpo}` : rotuloBase;
-
-      const payload: Record<string, unknown> = {
-        tipo,
-        data_especifica: tipo === "dia_semana" ? null : dataBloqueio,
-        dia_semana: tipo === "dia_semana" ? diaSemana : null,
-        hora_limite: tipo === "saida_antecipada" ? normalizarHoraPostgres(horaCorte) : null,
-        "rótulo": rotuloFinal,
-      };
-
-      const { error } = await supabase
-        .from("bloqueios_expediente")
-        .insert(payload);
-
-      if (error) {
-        throw new Error(error.message);
+      if (tipo === "dia_inteiro") {
+        await bloquearDiaInteiro(dataBloqueio, motivo);
+      } else if (tipo === "ate_horario") {
+        await bloquearAposHorario(dataBloqueio, horaCorte, motivo);
+      } else {
+        await alternarDiaSemanaFixo(diaSemana, true, bloqueios, motivo);
       }
 
       setMotivo("");
@@ -107,15 +82,7 @@ export function GestaoExpedienteAdmin({ onAtualizado }: GestaoExpedienteAdminPro
 
   const handleRemover = async (id: string) => {
     try {
-      const { error } = await supabase
-        .from("bloqueios_expediente")
-        .delete()
-        .eq("id", id);
-
-      if (error) {
-        throw new Error(error.message);
-      }
-
+      await removerBloqueioExpediente(id);
       await notificarAtualizacao();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Erro ao remover bloqueio.";
@@ -124,14 +91,14 @@ export function GestaoExpedienteAdmin({ onAtualizado }: GestaoExpedienteAdminPro
   };
 
   const formatarDescricaoBloqueio = (item: BloqueioExpediente): string => {
-    if (item.tipo === "folga_dia" || item.tipo === "dia_inteiro") {
+    if (item.tipo === "dia_inteiro") {
       const dataFmt = item.data_especifica
         ? item.data_especifica.split("-").reverse().join("/")
         : "Data";
       return `Folga no dia ${dataFmt}`;
     }
 
-    if (item.tipo === "saida_antecipada" || item.tipo === "ate_horario") {
+    if (item.tipo === "ate_horario") {
       const dataFmt = item.data_especifica
         ? item.data_especifica.split("-").reverse().join("/")
         : "Data";
@@ -139,7 +106,7 @@ export function GestaoExpedienteAdmin({ onAtualizado }: GestaoExpedienteAdminPro
     }
 
     const nomeDia =
-      DIAS_SEMANA_PT.find((d) => d.value === item.dia_semana)?.label || "Dia fixo";
+      DIAS_SEMANA_PT.find((d) => d.valor === item.dia_semana)?.nome || "Dia fixo";
     return `Fechado toda ${nomeDia}`;
   };
 
@@ -168,8 +135,8 @@ export function GestaoExpedienteAdmin({ onAtualizado }: GestaoExpedienteAdminPro
             onChange={(e) => setTipo(e.target.value as ModoBloqueioUI)}
             className="w-full p-2.5 rounded-xl bg-[#0D0F12] border border-[#28303F] text-sm text-white outline-none focus:border-[#E5A93C]"
           >
-            <option value="folga_dia">Folga no dia</option>
-            <option value="saida_antecipada">Sair mais cedo</option>
+            <option value="dia_inteiro">Folga no dia</option>
+            <option value="ate_horario">Sair mais cedo</option>
             <option value="dia_semana">Dia fixo fechado</option>
           </select>
         </div>
@@ -184,7 +151,7 @@ export function GestaoExpedienteAdmin({ onAtualizado }: GestaoExpedienteAdminPro
             >
               {DIAS_SEMANA_PT.map((d) => (
                 <option key={d.valor} value={d.valor}>
-                  {d.label}
+                  {d.nome}
                 </option>
               ))}
             </select>
@@ -202,9 +169,9 @@ export function GestaoExpedienteAdmin({ onAtualizado }: GestaoExpedienteAdminPro
           </div>
         )}
 
-        {tipo === "saida_antecipada" ? (
+        {tipo === "ate_horario" ? (
           <div>
-            <label className="block text-xs text-[#9CA3AF] mb-1">Fechar a partir de</label>
+            <label className="block text-xs text-[#9CA3AF] mb-1">Atender somente até</label>
             <input
               type="time"
               value={horaCorte}
@@ -238,7 +205,7 @@ export function GestaoExpedienteAdmin({ onAtualizado }: GestaoExpedienteAdminPro
         </div>
       </form>
 
-      {tipo === "saida_antecipada" && (
+      {tipo === "ate_horario" && (
         <div>
           <label className="block text-xs text-[#9CA3AF] mb-1">Motivo (opcional)</label>
           <input
@@ -274,7 +241,7 @@ export function GestaoExpedienteAdmin({ onAtualizado }: GestaoExpedienteAdminPro
                   className="p-3 flex items-center justify-between gap-3 text-sm"
                 >
                   <div className="flex items-center gap-2.5">
-                    {item.tipo === "saida_antecipada" || item.tipo === "ate_horario" ? (
+                    {item.tipo === "ate_horario" ? (
                       <Clock className="w-4 h-4 text-[#E5A93C] shrink-0" />
                     ) : (
                       <CalendarDays className="w-4 h-4 text-[#E5A93C] shrink-0" />

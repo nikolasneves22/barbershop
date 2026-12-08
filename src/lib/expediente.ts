@@ -38,11 +38,11 @@ function horaParaMinutos(hora: string): number {
 }
 
 function normalizarHoraLimite(hora: string): string {
-  const limpo = hora.trim();
+  const limpo = hora.trim().slice(0, 5);
   if (/^\d{2}:\d{2}$/.test(limpo)) {
     return `${limpo}:00`;
   }
-  return limpo;
+  return hora.trim();
 }
 
 function formatarDataBR(dataISO: string): string {
@@ -56,17 +56,27 @@ function obterDiaSemanaLocal(dataISO: string): number {
   return new Date(ano, (mes || 1) - 1, dia || 1).getDay();
 }
 
+function normalizarTipoBloqueio(rawTipo: unknown): TipoBloqueioExpediente {
+  if (rawTipo === "folga_dia" || rawTipo === "dia_inteiro") {
+    return "dia_inteiro";
+  }
+  if (rawTipo === "saida_antecipada" || rawTipo === "ate_horario") {
+    return "ate_horario";
+  }
+  return "dia_semana";
+}
+
 function mapearLinhaBanco(row: Record<string, unknown>): BloqueioExpediente {
   const rotuloBanco =
-    typeof row["rótulo"] === "string"
+    typeof row["rótulo"] === "string" && row["rótulo"].trim()
       ? row["rótulo"]
-      : typeof row["rotulo"] === "string"
+      : typeof row["rotulo"] === "string" && row["rotulo"].trim()
       ? row["rotulo"]
       : "Bloqueio de expediente";
 
   return {
     id: String(row["id"] ?? ""),
-    tipo: (row["tipo"] as TipoBloqueioExpediente) || "dia_inteiro",
+    tipo: normalizarTipoBloqueio(row["tipo"]),
     data_especifica:
       typeof row["data_especifica"] === "string" ? row["data_especifica"] : null,
     dia_semana:
@@ -108,7 +118,7 @@ export async function bloquearDiaInteiro(
     data_especifica: dataISO,
     dia_semana: null,
     hora_limite: null,
-    "rótulo": rotulo,
+    ["rótulo"]: rotulo,
   };
 
   const { data, error } = await supabase
@@ -126,17 +136,20 @@ export async function bloquearDiaInteiro(
 
 export async function bloquearAposHorario(
   dataISO: string,
-  horaLimite: string
+  horaLimite: string,
+  motivo?: string
 ): Promise<BloqueioExpediente> {
   const horaFormatada = horaLimite.trim().slice(0, 5);
-  const rotulo = `Saída às ${horaFormatada} em ${formatarDataBR(dataISO)}`;
+  const motivoLimpo = motivo?.trim();
+  const base = `Saída às ${horaFormatada} em ${formatarDataBR(dataISO)}`;
+  const rotulo = motivoLimpo ? `${base} — ${motivoLimpo}` : base;
 
   const payload = {
     tipo: "ate_horario",
     data_especifica: dataISO,
     dia_semana: null,
     hora_limite: normalizarHoraLimite(horaFormatada),
-    "rótulo": rotulo,
+    ["rótulo"]: rotulo,
   };
 
   const { data, error } = await supabase
@@ -155,7 +168,8 @@ export async function bloquearAposHorario(
 export async function alternarDiaSemanaFixo(
   diaSemana: number,
   bloquear: boolean,
-  bloqueiosAtuais: BloqueioExpediente[]
+  bloqueiosAtuais: BloqueioExpediente[],
+  motivo?: string
 ): Promise<void> {
   const existentes = bloqueiosAtuais.filter(
     (b) => b.tipo === "dia_semana" && b.dia_semana === diaSemana
@@ -175,13 +189,17 @@ export async function alternarDiaSemanaFixo(
   const nomeDia =
     DIAS_SEMANA_PT.find((d) => d.valor === diaSemana)?.nome ||
     `Dia ${diaSemana}`;
+  const motivoLimpo = motivo?.trim();
+  const rotulo = motivoLimpo
+    ? `${nomeDia} fechado (fixo) — ${motivoLimpo}`
+    : `${nomeDia} fechado (fixo)`;
 
   const payload = {
     tipo: "dia_semana",
     data_especifica: null,
     dia_semana: diaSemana,
     hora_limite: null,
-    "rótulo": `${nomeDia} fechado (fixo)`,
+    ["rótulo"]: rotulo,
   };
 
   const { error } = await supabase
