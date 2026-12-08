@@ -68,25 +68,23 @@ function normalizarTipoBloqueio(rawTipo: unknown): TipoBloqueioExpediente {
 
 function mapearLinhaBanco(row: Record<string, unknown>): BloqueioExpediente {
   const rotuloBanco =
-    typeof row["rótulo"] === "string" && row["rótulo"].trim()
-      ? row["rótulo"]
-      : typeof row["rotulo"] === "string" && row["rotulo"].trim()
-      ? row["rotulo"]
+    typeof row.rotulo === "string" && row.rotulo.trim()
+      ? row.rotulo
       : "Bloqueio de expediente";
 
   return {
-    id: String(row["id"] ?? ""),
-    tipo: normalizarTipoBloqueio(row["tipo"]),
+    id: String(row.id ?? ""),
+    tipo: normalizarTipoBloqueio(row.tipo),
     data_especifica:
-      typeof row["data_especifica"] === "string" ? row["data_especifica"] : null,
+      typeof row.data_especifica === "string" ? row.data_especifica : null,
     dia_semana:
-      typeof row["dia_semana"] === "number" ? row["dia_semana"] : null,
+      typeof row.dia_semana === "number" ? row.dia_semana : null,
     hora_limite:
-      typeof row["hora_limite"] === "string"
-        ? String(row["hora_limite"]).slice(0, 5)
+      typeof row.hora_limite === "string"
+        ? String(row.hora_limite).slice(0, 5)
         : null,
     rotulo: rotuloBanco,
-    criado_em: typeof row["criado_em"] === "string" ? row["criado_em"] : undefined,
+    criado_em: typeof row.criado_em === "string" ? row.criado_em : undefined,
   };
 }
 
@@ -118,7 +116,7 @@ export async function bloquearDiaInteiro(
     data_especifica: dataISO,
     dia_semana: null,
     hora_limite: null,
-    ["rótulo"]: rotulo,
+    rotulo,
   };
 
   const { data, error } = await supabase
@@ -149,7 +147,7 @@ export async function bloquearAposHorario(
     data_especifica: dataISO,
     dia_semana: null,
     hora_limite: normalizarHoraLimite(horaFormatada),
-    ["rótulo"]: rotulo,
+    rotulo,
   };
 
   const { data, error } = await supabase
@@ -199,7 +197,7 @@ export async function alternarDiaSemanaFixo(
     data_especifica: null,
     dia_semana: diaSemana,
     hora_limite: null,
-    ["rótulo"]: rotulo,
+    rotulo,
   };
 
   const { error } = await supabase
