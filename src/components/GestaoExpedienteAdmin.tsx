@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { CalendarOff, Clock, Plus, Trash2, CalendarDays } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 import {
+  DIAS_SEMANA_PT,
   listarBloqueiosExpediente,
   type BloqueioExpediente,
 } from "../lib/expediente";
@@ -12,31 +13,17 @@ interface GestaoExpedienteAdminProps {
 
 type ModoBloqueioUI = "folga_dia" | "saida_antecipada" | "dia_semana";
 
-interface BloqueioRegistroGenerico {
-  id?: string | number;
-  tipo?: string;
-  data?: string | null;
-  dia_semana?: number | null;
-  hora_corte?: string | null;
-  motivo?: string | null;
-}
-
-const DIAS_SEMANA = [
-  { value: 0, label: "Domingo" },
-  { value: 1, label: "Segunda-feira" },
-  { value: 2, label: "Terça-feira" },
-  { value: 3, label: "Quarta-feira" },
-  { value: 4, label: "Quinta-feira" },
-  { value: 5, label: "Sexta-feira" },
-  { value: 6, label: "Sábado" },
-];
-
 function getHojeISO(): string {
   const d = new Date();
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+function normalizarHoraPostgres(hora: string): string {
+  const limpa = hora.trim().slice(0, 5);
+  return /^\d{2}:\d{2}$/.test(limpa) ? `${limpa}:00` : limpa;
 }
 
 export function GestaoExpedienteAdmin({ onAtualizado }: GestaoExpedienteAdminProps) {
@@ -77,12 +64,27 @@ export function GestaoExpedienteAdmin({ onAtualizado }: GestaoExpedienteAdminPro
 
     setSalvando(true);
     try {
+      const motivoLimpo = motivo.trim();
+      const dataFmt = dataBloqueio ? dataBloqueio.split("-").reverse().join("/") : "";
+      const horaFmt = horaCorte.trim().slice(0, 5);
+      const nomeDia =
+        DIAS_SEMANA_PT.find((d) => d.valor === diaSemana)?.label || "Dia fixo";
+
+      const rotuloBase =
+        tipo === "folga_dia"
+          ? `Folga no dia ${dataFmt}`
+          : tipo === "saida_antecipada"
+          ? `Saída antecipada em ${dataFmt} até ${horaFmt}`
+          : `Fechado toda ${nomeDia}`;
+
+      const rotuloFinal = motivoLimpo ? `${rotuloBase} — ${motivoLimpo}` : rotuloBase;
+
       const payload: Record<string, unknown> = {
         tipo,
-        motivo: motivo.trim() || null,
-        data: tipo === "dia_semana" ? null : dataBloqueio,
+        data_especifica: tipo === "dia_semana" ? null : dataBloqueio,
         dia_semana: tipo === "dia_semana" ? diaSemana : null,
-        hora_corte: tipo === "saida_antecipada" ? horaCorte : null,
+        hora_limite: tipo === "saida_antecipada" ? normalizarHoraPostgres(horaCorte) : null,
+        "rótulo": rotuloFinal,
       };
 
       const { error } = await supabase
@@ -122,24 +124,22 @@ export function GestaoExpedienteAdmin({ onAtualizado }: GestaoExpedienteAdminPro
   };
 
   const formatarDescricaoBloqueio = (item: BloqueioExpediente): string => {
-    const registro = item as unknown as BloqueioRegistroGenerico;
-
-    if (registro.tipo === "folga_dia") {
-      const dataFmt = registro.data
-        ? registro.data.split("-").reverse().join("/")
+    if (item.tipo === "folga_dia" || item.tipo === "dia_inteiro") {
+      const dataFmt = item.data_especifica
+        ? item.data_especifica.split("-").reverse().join("/")
         : "Data";
       return `Folga no dia ${dataFmt}`;
     }
 
-    if (registro.tipo === "saida_antecipada") {
-      const dataFmt = registro.data
-        ? registro.data.split("-").reverse().join("/")
+    if (item.tipo === "saida_antecipada" || item.tipo === "ate_horario") {
+      const dataFmt = item.data_especifica
+        ? item.data_especifica.split("-").reverse().join("/")
         : "Data";
-      return `Saída antecipada em ${dataFmt} a partir das ${registro.hora_corte || ""}`;
+      return `Saída antecipada em ${dataFmt} até ${item.hora_limite || ""}`;
     }
 
     const nomeDia =
-      DIAS_SEMANA.find((d) => d.value === registro.dia_semana)?.label || "Dia fixo";
+      DIAS_SEMANA_PT.find((d) => d.value === item.dia_semana)?.label || "Dia fixo";
     return `Fechado toda ${nomeDia}`;
   };
 
@@ -182,8 +182,8 @@ export function GestaoExpedienteAdmin({ onAtualizado }: GestaoExpedienteAdminPro
               onChange={(e) => setDiaSemana(Number(e.target.value))}
               className="w-full p-2.5 rounded-xl bg-[#0D0F12] border border-[#28303F] text-sm text-white outline-none focus:border-[#E5A93C]"
             >
-              {DIAS_SEMANA.map((d) => (
-                <option key={d.value} value={d.value}>
+              {DIAS_SEMANA_PT.map((d) => (
+                <option key={d.valor} value={d.valor}>
                   {d.label}
                 </option>
               ))}
@@ -266,8 +266,7 @@ export function GestaoExpedienteAdmin({ onAtualizado }: GestaoExpedienteAdminPro
         ) : (
           <div className="divide-y divide-[#28303F] rounded-xl bg-[#0D0F12] border border-[#28303F]">
             {bloqueios.map((item, idx) => {
-              const registro = item as unknown as BloqueioRegistroGenerico;
-              const itemId = String(registro.id ?? idx);
+              const itemId = String(item.id ?? idx);
 
               return (
                 <div
@@ -275,7 +274,7 @@ export function GestaoExpedienteAdmin({ onAtualizado }: GestaoExpedienteAdminPro
                   className="p-3 flex items-center justify-between gap-3 text-sm"
                 >
                   <div className="flex items-center gap-2.5">
-                    {registro.tipo === "saida_antecipada" ? (
+                    {item.tipo === "saida_antecipada" || item.tipo === "ate_horario" ? (
                       <Clock className="w-4 h-4 text-[#E5A93C] shrink-0" />
                     ) : (
                       <CalendarDays className="w-4 h-4 text-[#E5A93C] shrink-0" />
@@ -284,8 +283,8 @@ export function GestaoExpedienteAdmin({ onAtualizado }: GestaoExpedienteAdminPro
                       <p className="font-medium text-white">
                         {formatarDescricaoBloqueio(item)}
                       </p>
-                      {registro.motivo && (
-                        <p className="text-xs text-[#9CA3AF]">{registro.motivo}</p>
+                      {item.rotulo && (
+                        <p className="text-xs text-[#9CA3AF]">{item.rotulo}</p>
                       )}
                     </div>
                   </div>
