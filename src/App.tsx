@@ -22,6 +22,7 @@ import {
   formatBRL,
   getActivePaymentMethods,
   buildWhatsappUrl,
+  calcDeposit,
 } from "./config/shopConfig";
 import type {
   ServiceItem,
@@ -42,6 +43,19 @@ import {
 } from "./lib/expediente";
 import type { BloqueioExpediente } from "./lib/expediente";
 import { GestaoExpedienteAdmin } from "./components/GestaoExpedienteAdmin";
+import { RescheduleFlow } from "./components/RescheduleFlow";
+import {
+  computeReminders,
+  markReminderSent,
+  reminderLabel,
+  sendReminderViaWebhook,
+} from "./data/reminders";
+import {
+  barberPerformance,
+  emptiestDays,
+  noShowReport,
+  serviceSales,
+} from "./data/reports";
 
 type AdminFilter = "day" | "week" | "month" | "all";
 
@@ -117,7 +131,7 @@ function isSameMonth(dateStr: string, reference: Date): boolean {
 }
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<"home" | "agendar" | "admin">("home");
+  const [activeTab, setActiveTab] = useState<"home" | "agendar" | "admin" | "remarcar">("home");
 
   // Estados do Agendamento
   const [selectedService, setSelectedService] = useState<ServiceItem>(SHOP_CONFIG.services[0]);
@@ -132,6 +146,10 @@ export function App() {
   const [bookingSuccess, setBookingSuccess] = useState<Appointment | null>(null);
   const [copiedPix, setCopiedPix] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  // Sinal (PIX): "paid" = cliente disse que já pagou o sinal; "pay_at_shop" = paga no local.
+  const [depositChoice, setDepositChoice] = useState<"paid" | "pay_at_shop">("pay_at_shop");
+  // Contador só para redesenhar a lista de lembretes quando um é marcado como enviado.
+  const [reminderTick, setReminderTick] = useState(0);
 
   // Estados do Painel Admin, Expediente e Agenda Compartilhada
   const [pinInput, setPinInput] = useState<string>("");
@@ -193,6 +211,25 @@ export function App() {
   }, [loadAllAppointments, loadExpediente]);
 
   const activePayments = getActivePaymentMethods();
+
+  // Sinal (PIX) de 20% do serviço selecionado — ver SHOP_CONFIG.deposit.
+  const depositAmount = useMemo(() => calcDeposit(selectedService.price), [selectedService]);
+  const depositRemainder = Math.max(0, selectedService.price - depositAmount);
+
+  // Lembretes no WhatsApp (1 dia antes e 2h antes) e relatórios do dono.
+  const reminders = useMemo(
+    () => computeReminders(appointments),
+    [appointments, reminderTick],
+  );
+  const reports = useMemo(
+    () => ({
+      noShow: noShowReport(appointments),
+      barbers: barberPerformance(appointments),
+      services: serviceSales(appointments),
+      emptyDays: emptiestDays(appointments, bloqueiosExpediente, 7),
+    }),
+    [appointments, bloqueiosExpediente],
+  );
 
   const disponibilidadeDia = useMemo(() => {
     return filtrarHorariosDaData(selectedDate, AVAILABLE_TIMES, bloqueiosExpediente);
@@ -317,6 +354,9 @@ export function App() {
         time: normalizedSlot,
         paymentMethod: chosenPayment,
         status: "Agendado",
+        depositAmount,
+        depositPaid: depositChoice === "paid",
+        depositChoice,
       });
 
       setAppointments((prev) =>
@@ -351,6 +391,38 @@ export function App() {
     } catch (err) {
       console.error(err);
       await loadAllAppointments();
+    }
+  };
+
+  // Marcar falta: o agendamento fica no histórico como "Falta" (não é apagado),
+  // para o relatório de faltas do painel conseguir calcular a taxa.
+  const handleMarkNoShow = async (id: string) => {
+    setAppointments((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, status: "Falta" as const } : item))
+    );
+
+    try {
+      await updateAppointmentStatusInDb(id, "Falta");
+    } catch (err) {
+      console.error(err);
+      await loadAllAppointments();
+    }
+  };
+
+  // Envio automático do lembrete (só funciona com VITE_WHATSAPP_WEBHOOK_URL
+  // configurado — ver REMINDERS.md). Sem ele, usa-se o botão manual (wa.me).
+  const handleSendReminderAuto = async (reminderId: string) => {
+    const reminder = reminders.find((r) => r.id === reminderId);
+    if (!reminder) return;
+    const result = await sendReminderViaWebhook(reminder, reminder.appointment);
+    if (result.ok) {
+      setReminderTick((t) => t + 1);
+    } else if (result.reason === "not_configured") {
+      alert(
+        "Envio automático não configurado: falta ligar o número na API oficial do WhatsApp Business e configurar VITE_WHATSAPP_WEBHOOK_URL. Use o botão 'Enviar no WhatsApp' para enviar manualmente."
+      );
+    } else {
+      alert(`Não consegui enviar o lembrete automaticamente (${result.reason}). Tente enviar manualmente no WhatsApp.`);
     }
   };
 
@@ -466,6 +538,16 @@ export function App() {
               }`}
             >
               Agendar Horário
+            </button>
+            <button
+              onClick={() => setActiveTab("remarcar")}
+              className={`px-4 py-2 rounded-lg text-sm font-medium transition cursor-pointer ${
+                activeTab === "remarcar"
+                  ? "bg-[#1F2430] text-[#E5A93C]"
+                  : "text-[#9CA3AF] hover:text-white"
+              }`}
+            >
+              Remarcar
             </button>
             <button
               onClick={() => setActiveTab("admin")}
@@ -620,6 +702,17 @@ export function App() {
                     <strong className="text-[#9CA3AF]">Pagamento:</strong>{" "}
                     {bookingSuccess.paymentMethod}
                   </p>
+                  {bookingSuccess.depositAmount !== undefined && bookingSuccess.depositAmount > 0 && (
+                    <p>
+                      <strong className="text-[#9CA3AF]">Sinal (PIX):</strong>{" "}
+                      {formatBRL(bookingSuccess.depositAmount)} —{" "}
+                      {bookingSuccess.depositPaid
+                        ? "pago (a conferir o comprovante)"
+                        : `a pagar no local (restante: ${formatBRL(
+                            Math.max(0, bookingSuccess.service.price - bookingSuccess.depositAmount),
+                          )})`}
+                    </p>
+                  )}
                 </div>
 
                 {paymentMethod === "pix" && SHOP_CONFIG.pix.enabled && (
@@ -759,10 +852,72 @@ export function App() {
                   )}
                 </div>
 
-                {/* Passo 4: Dados e Pagamento */}
+                {/* Passo 4: Sinal (PIX) — 20% para garantir o horário */}
+                {depositAmount > 0 && (
+                  <div className="space-y-3">
+                    <label className="text-xs font-semibold uppercase tracking-wider text-[#E5A93C]">
+                      4. Sinal (PIX) — {formatBRL(depositAmount)} para garantir seu horário
+                    </label>
+                    <div className="p-4 rounded-xl bg-[#20200E] border border-[#E5A93C]/40 space-y-2 text-sm">
+                      <p className="text-white">
+                        Sinal: <strong className="text-[#E5A93C]">{formatBRL(depositAmount)}</strong>
+                        {" "}• Restante no local: <strong>{formatBRL(depositRemainder)}</strong>
+                      </p>
+                      <p className="text-[#9CA3AF]">
+                        Total do serviço: {formatBRL(selectedService.price)}. O sinal é pago via PIX
+                        com a chave abaixo; o restante é pago na barbearia.
+                      </p>
+                      {SHOP_CONFIG.pix.enabled && (
+                        <p className="text-[#9CA3AF]">
+                          Chave PIX ({SHOP_CONFIG.pix.keyType}):{" "}
+                          <span className="font-mono font-bold text-white break-all">
+                            {SHOP_CONFIG.pix.key}
+                          </span>{" "}
+                          — {SHOP_CONFIG.pix.beneficiaryName}
+                        </p>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setDepositChoice("paid")}
+                        className={`p-3.5 rounded-xl border text-left transition cursor-pointer ${
+                          depositChoice === "paid"
+                            ? "bg-[#1F2430] border-[#E5A93C]"
+                            : "bg-[#161A22] border-[#28303F]"
+                        }`}
+                      >
+                        <span className="font-semibold text-white text-sm">Já paguei o sinal</span>
+                        <span className="block text-xs text-[#9CA3AF] mt-1">
+                          Paguei {formatBRL(depositAmount)} via PIX
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDepositChoice("pay_at_shop")}
+                        className={`p-3.5 rounded-xl border text-left transition cursor-pointer ${
+                          depositChoice === "pay_at_shop"
+                            ? "bg-[#1F2430] border-[#E5A93C]"
+                            : "bg-[#161A22] border-[#28303F]"
+                        }`}
+                      >
+                        <span className="font-semibold text-white text-sm">Vou pagar no local</span>
+                        <span className="block text-xs text-[#9CA3AF] mt-1">
+                          Pago o sinal junto, na barbearia
+                        </span>
+                      </button>
+                    </div>
+                    <p className="text-xs text-[#9CA3AF]">
+                      O pagamento do sinal não é confirmado automaticamente pelo app — o barbeiro
+                      confere o comprovante no WhatsApp.
+                    </p>
+                  </div>
+                )}
+
+                {/* Passo 5: Dados e Pagamento */}
                 <div className="space-y-3">
                   <label className="text-xs font-semibold uppercase tracking-wider text-[#E5A93C]">
-                    4. Seus Dados e Pagamento
+                    5. Seus Dados e Pagamento
                   </label>
                   <input
                     type="text"
@@ -818,6 +973,17 @@ export function App() {
                 </button>
               </form>
             )}
+          </div>
+        )}
+
+        {/* TELA DE REMARCAR */}
+        {activeTab === "remarcar" && (
+          <div className="max-w-xl mx-auto">
+            <RescheduleFlow
+              appointments={appointments}
+              bloqueios={bloqueiosExpediente}
+              onRescheduled={loadAllAppointments}
+            />
           </div>
         )}
 
@@ -916,6 +1082,136 @@ export function App() {
                   </div>
                 </div>
 
+                {/* Relatórios do dono */}
+                <section className="p-5 rounded-2xl bg-[#161A22] border border-[#28303F] space-y-4">
+                  <h3 className="font-semibold text-white">Relatórios</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+                    <div className="p-3 rounded-xl bg-[#1F2430] border border-[#28303F]">
+                      <span className="text-xs text-[#9CA3AF] uppercase tracking-wider">Faltas</span>
+                      <p className="text-2xl font-bold text-white mt-1">
+                        {reports.noShow.faltas}{" "}
+                        <span className="text-sm text-[#9CA3AF]">
+                          de {reports.noShow.total} ({Math.round(reports.noShow.missedRate * 100)}%)
+                        </span>
+                      </p>
+                      <p className="text-xs text-[#9CA3AF] mt-1">
+                        {reports.noShow.concluidos} concluídos. Marque “Falta” na tabela quando o
+                        cliente não aparecer — cancelamentos apagados não entram no histórico.
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-xl bg-[#1F2430] border border-[#28303F]">
+                      <span className="text-xs text-[#9CA3AF] uppercase tracking-wider">
+                        Barbeiro com mais atendimentos
+                      </span>
+                      {reports.barbers.length === 0 ? (
+                        <p className="text-sm text-[#9CA3AF] mt-2">Sem atendimentos ainda.</p>
+                      ) : (
+                        <div className="mt-1 space-y-1">
+                          {reports.barbers.map((b) => (
+                            <p key={b.barberName} className="text-white">
+                              {b.barberName} — {b.count} atendimento{b.count === 1 ? "" : "s"} (
+                              {formatBRL(b.revenue)})
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <div className="p-3 rounded-xl bg-[#1F2430] border border-[#28303F]">
+                      <span className="text-xs text-[#9CA3AF] uppercase tracking-wider">
+                        Serviço mais vendido
+                      </span>
+                      {reports.services.length === 0 ? (
+                        <p className="text-sm text-[#9CA3AF] mt-2">Sem atendimentos ainda.</p>
+                      ) : (
+                        <div className="mt-1 space-y-1">
+                          {reports.services.map((s) => (
+                            <p key={s.serviceName} className="text-white">
+                              {s.serviceName} — {s.count}x ({formatBRL(s.revenue)})
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div>
+                    <span className="text-xs text-[#9CA3AF] uppercase tracking-wider">
+                      Dias mais vazios (próximos 7 dias)
+                    </span>
+                    {reports.emptyDays.length === 0 ? (
+                      <p className="text-sm text-[#9CA3AF] mt-1">
+                        Nenhum dia com horários livres nos próximos 7 dias.
+                      </p>
+                    ) : (
+                      <ul className="mt-1 space-y-1 text-sm">
+                        {reports.emptyDays.slice(0, 3).map((d) => (
+                          <li key={d.date} className="text-white">
+                            {d.date.split("-").reverse().join("/")} — {d.freeSlots} de{" "}
+                            {d.totalSlots} horários livres ({d.bookedSlots} reservado
+                            {d.bookedSlots === 1 ? "" : "s"})
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </section>
+
+                {/* Lembretes no WhatsApp */}
+                <section className="p-5 rounded-2xl bg-[#161A22] border border-[#28303F] space-y-3">
+                  <h3 className="font-semibold text-white">Lembretes no WhatsApp</h3>
+                  <p className="text-xs text-[#9CA3AF]">
+                    1 dia antes e 2 horas antes de cada agendamento. O envio automático precisa da
+                    API oficial do WhatsApp Business (ver REMINDERS.md) — sem ela, use o botão
+                    manual, que abre a conversa com a mensagem pronta.
+                  </p>
+                  {reminders.length === 0 ? (
+                    <p className="text-sm text-[#9CA3AF]">
+                      Nenhum lembrete para agendamentos futuros.
+                    </p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {reminders.slice(0, 20).map((r) => (
+                        <li
+                          key={r.id}
+                          className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-[#1F2430] border border-[#28303F] text-sm"
+                        >
+                          <div>
+                            <p className="text-white font-semibold">
+                              {r.appointment.clientName} — {r.appointment.service.name} com{" "}
+                              {r.appointment.barberName}
+                            </p>
+                            <p className="text-xs text-[#9CA3AF]">
+                              {r.appointment.date.split("-").reverse().join("/")} às{" "}
+                              {r.appointment.time} • {reminderLabel(r.kind)} • vence{" "}
+                              {new Date(r.dueAt).toLocaleString("pt-BR")} •{" "}
+                              {r.sent ? "Enviado" : "Pendente"}
+                            </p>
+                          </div>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                window.open(r.waUrl, "_blank");
+                                markReminderSent(r.id);
+                                setReminderTick((t) => t + 1);
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-[#25D366] text-black text-xs font-bold cursor-pointer"
+                            >
+                              Enviar no WhatsApp
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleSendReminderAuto(r.id)}
+                              className="px-3 py-1.5 rounded-lg bg-[#1F2430] border border-[#28303F] text-xs font-semibold text-[#9CA3AF] hover:text-white cursor-pointer"
+                            >
+                              Enviar automático
+                            </button>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+
                 {/* Filtros da Tabela */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-semibold text-white">Registro Detalhado de Atendimentos</h3>
@@ -976,6 +1272,12 @@ export function App() {
                             </td>
                             <td className="py-3.5 px-4 font-mono font-bold text-[#E5A93C]">
                               {formatBRL(item.service.price)}
+                              {item.depositAmount !== undefined && item.depositAmount > 0 && (
+                                <div className="text-[11px] font-sans font-normal text-[#9CA3AF]">
+                                  Sinal {formatBRL(item.depositAmount)} —{" "}
+                                  {item.depositPaid ? "pago" : "a pagar no local"}
+                                </div>
+                              )}
                             </td>
                             <td className="py-3.5 px-4 font-mono text-white">
                               <div>{item.time}</div>
@@ -1002,6 +1304,16 @@ export function App() {
                                   <Check className="w-3.5 h-3.5" />
                                   {item.status}
                                 </button>
+                                {item.status !== "Falta" && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleMarkNoShow(item.id)}
+                                    title="Marcar como falta (o agendamento fica no histórico para o relatório)"
+                                    className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[#1F2430] text-[#FCA5A5] border border-[#28303F] cursor-pointer"
+                                  >
+                                    Falta
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteAppointment(item.id)}
@@ -1054,6 +1366,15 @@ export function App() {
         >
           <Calendar className="w-5 h-5" />
           Agendar
+        </button>
+        <button
+          onClick={() => setActiveTab("remarcar")}
+          className={`flex flex-col items-center text-xs gap-1 ${
+            activeTab === "remarcar" ? "text-[#E5A93C]" : "text-[#9CA3AF]"
+          }`}
+        >
+          <Calendar className="w-5 h-5" />
+          Remarcar
         </button>
         <button
           onClick={() => setActiveTab("admin")}

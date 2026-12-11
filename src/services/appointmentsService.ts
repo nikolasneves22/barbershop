@@ -15,7 +15,11 @@ export interface Appointment {
   date: string; // YYYY-MM-DD
   time: string; // HH:MM
   paymentMethod: string;
-  status: "Agendado" | "Concluído";
+  status: "Agendado" | "Concluído" | "Falta";
+  /** Sinal (PIX) — ver supabase/migrations/add-deposit-columns.sql. */
+  depositAmount?: number;
+  depositPaid?: boolean;
+  depositChoice?: "paid" | "pay_at_shop" | "none";
 }
 
 interface AppointmentRow {
@@ -30,10 +34,53 @@ interface AppointmentRow {
   appointment_date: string;
   appointment_time: string;
   payment_method: string;
-  status: "Agendado" | "Concluído";
+  status: "Agendado" | "Concluído" | "Falta";
+  deposit_amount?: number;
+  deposit_paid?: boolean;
 }
 
 const LOCAL_FALLBACK_KEY = "sistema_barbearia_appointments_v1";
+
+/**
+ * Sinal (PIX) guardado no navegador (sidecar) até a migração
+ * supabase/migrations/add-deposit-columns.sql ser aplicada: o insert
+ * no Supabase continua usando só as 13 colunas atuais e não quebra.
+ * Depois da migração, o adaptador lê deposit_amount/deposit_paid do banco.
+ */
+const DEPOSIT_KEY = "novo-estilo.deposits.v1";
+
+export interface DepositRecord {
+  amount: number;
+  paid: boolean;
+  choice: "paid" | "pay_at_shop" | "none";
+}
+
+function readDeposits(): Record<string, DepositRecord> {
+  try {
+    const raw = window.localStorage.getItem(DEPOSIT_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, DepositRecord>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveDepositLocal(appointmentId: string, deposit: DepositRecord): void {
+  try {
+    const all = readDeposits();
+    all[appointmentId] = deposit;
+    window.localStorage.setItem(DEPOSIT_KEY, JSON.stringify(all));
+  } catch {
+    // Sem localStorage, o sinal só vale nesta sessão.
+  }
+}
+
+function attachDeposit(a: Appointment): Appointment {
+  if (a.depositAmount !== undefined) return a;
+  const d = readDeposits()[a.id];
+  return d
+    ? { ...a, depositAmount: d.amount, depositPaid: d.paid, depositChoice: d.choice }
+    : a;
+}
 
 function hasSupabaseConfig(): boolean {
   return Boolean(
@@ -57,6 +104,8 @@ function mapRowToAppointment(row: AppointmentRow): Appointment {
     time: normalizeTimeSlot(row.appointment_time),
     paymentMethod: row.payment_method,
     status: row.status,
+    depositAmount: row.deposit_amount !== undefined ? Number(row.deposit_amount) : undefined,
+    depositPaid: row.deposit_paid,
   };
 }
 
@@ -64,7 +113,8 @@ export async function fetchAppointments(): Promise<Appointment[]> {
   if (!hasSupabaseConfig()) {
     try {
       const raw = window.localStorage.getItem(LOCAL_FALLBACK_KEY);
-      return raw ? JSON.parse(raw) : [];
+      const list = raw ? (JSON.parse(raw) as Appointment[]) : [];
+      return list.map(attachDeposit);
     } catch {
       return [];
     }
@@ -80,7 +130,7 @@ export async function fetchAppointments(): Promise<Appointment[]> {
     throw new Error(`Erro ao carregar agendamentos: ${error.message}`);
   }
 
-  return (data as AppointmentRow[]).map(mapRowToAppointment);
+  return (data as AppointmentRow[]).map((row) => attachDeposit(mapRowToAppointment(row)));
 }
 
 export async function createAppointmentInDb(
@@ -170,12 +220,20 @@ export async function createAppointmentInDb(
     throw new Error(`Erro ao salvar agendamento: ${error.message}`);
   }
 
-  return mapRowToAppointment(data as AppointmentRow);
+  const created = mapRowToAppointment(data as AppointmentRow);
+  if (appt.depositAmount !== undefined && appt.depositAmount > 0) {
+    saveDepositLocal(created.id, {
+      amount: appt.depositAmount,
+      paid: Boolean(appt.depositPaid),
+      choice: appt.depositChoice ?? "none",
+    });
+  }
+  return attachDeposit(created);
 }
 
 export async function updateAppointmentStatusInDb(
   id: string,
-  status: "Agendado" | "Concluído"
+  status: "Agendado" | "Concluído" | "Falta"
 ): Promise<void> {
   if (!hasSupabaseConfig()) {
     const current = await fetchAppointments();
@@ -209,4 +267,126 @@ export async function deleteAppointmentInDb(id: string): Promise<void> {
   if (error) {
     throw new Error(`Erro ao remover agendamento: ${error.message}`);
   }
+}
+
+/**
+ * Conflito de horário (mesma regra da tela de agendamento): o mesmo
+ * barbeiro no mesmo dia/hora, ou qualquer agendamento "Qualquer
+ * Barbeiro Disponível" no mesmo horário. `excludeId` ignora o próprio
+ * agendamento (usado na remarcação).
+ */
+export function isSlotOccupied(
+  existingAppointments: Appointment[],
+  targetDate: string,
+  targetTime: string,
+  targetBarber: string,
+  excludeId?: string
+): boolean {
+  const normalizedTargetTime = normalizeTimeSlot(targetTime);
+  return existingAppointments.some((appt) => {
+    if (excludeId && appt.id === excludeId) return false;
+    if (appt.status === "Falta") return false;
+    if (appt.date !== targetDate) return false;
+    if (normalizeTimeSlot(appt.time) !== normalizedTargetTime) return false;
+    const sameBarber = appt.barberName === targetBarber;
+    const generalSlot =
+      appt.barberName === "Qualquer Barbeiro Disponível" ||
+      targetBarber === "Qualquer Barbeiro Disponível";
+    return sameBarber || generalSlot;
+  });
+}
+
+/**
+ * Remarcar em 1 toque: UPDATE por id de appointment_date e
+ * appointment_time no mesmo registro — não cancela nem cria um novo
+ * agendamento. Valida bloqueios de expediente e conflitos, e funciona
+ * no fallback local quando o Supabase não está configurado.
+ */
+export async function updateAppointmentDateTimeInDb(
+  id: string,
+  newDate: string,
+  newTime: string
+): Promise<Appointment> {
+  const normalizedTime = normalizeTimeSlot(newTime);
+  const all = await fetchAppointments();
+  const target = all.find((item) => item.id === id);
+  if (!target) {
+    throw new Error("Agendamento não encontrado.");
+  }
+
+  if (isSlotOccupied(all, newDate, normalizedTime, target.barberName, id)) {
+    throw new Error(
+      "Este horário já foi reservado para este dia e barbeiro. Escolha outro horário."
+    );
+  }
+
+  if (!hasSupabaseConfig()) {
+    const updated = all.map((item) =>
+      item.id === id ? { ...item, date: newDate, time: normalizedTime } : item
+    );
+    window.localStorage.setItem(LOCAL_FALLBACK_KEY, JSON.stringify(updated));
+    const result = updated.find((item) => item.id === id);
+    if (!result) throw new Error("Agendamento não encontrado.");
+    return result;
+  }
+
+  // Valida bloqueios de folga, saída antecipada e dias fixos no expediente
+  const bloqueios = await listarBloqueiosExpediente();
+  const disponibilidade = filtrarHorariosDaData(newDate, [normalizedTime], bloqueios);
+  const slotLiberado =
+    !disponibilidade.diaFechado &&
+    disponibilidade.horariosPermitidos.some(
+      (slot) => normalizeTimeSlot(slot) === normalizedTime
+    );
+  if (!slotLiberado) {
+    throw new Error(
+      disponibilidade.motivoFechamento ||
+        "Este dia ou horário está bloqueado no expediente."
+    );
+  }
+
+  const { data, error } = await supabase
+    .from("appointments")
+    .update({ appointment_date: newDate, appointment_time: normalizedTime })
+    .eq("id", id)
+    .select("*")
+    .single();
+
+  if (error) {
+    throw new Error(`Erro ao remarcar agendamento: ${error.message}`);
+  }
+
+  return attachDeposit(mapRowToAppointment(data as AppointmentRow));
+}
+
+/** Agendamentos futuros e ainda agendados de um cliente (nome + telefone). */
+export async function findClientAppointments(
+  name: string,
+  phone: string
+): Promise<Appointment[]> {
+  const nameQuery = name.trim().toLowerCase();
+  const phoneDigits = phone.replace(/\D/g, "");
+  const all = await fetchAppointments();
+  const now = new Date();
+  const todayISO = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
+    now.getDate()
+  ).padStart(2, "0")}`;
+
+  return all
+    .filter((a) => {
+      if (a.status !== "Agendado") return false;
+      if (a.date < todayISO) return false;
+      if (!a.clientName.toLowerCase().includes(nameQuery)) return false;
+      const storedDigits = a.clientPhone.replace(/\D/g, "");
+      if (!phoneDigits || !storedDigits) return false;
+      const tail = 9;
+      return (
+        storedDigits.endsWith(phoneDigits.slice(-tail)) ||
+        phoneDigits.endsWith(storedDigits.slice(-tail))
+      );
+    })
+    .sort((a, b) => {
+      if (a.date !== b.date) return a.date.localeCompare(b.date);
+      return normalizeTimeSlot(a.time).localeCompare(normalizeTimeSlot(b.time));
+    });
 }

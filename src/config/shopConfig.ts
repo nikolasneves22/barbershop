@@ -20,10 +20,21 @@ export interface BarberItem {
   specialty: string;
 }
 
+export interface DepositConfig {
+  enabled: boolean;
+  mode: "percent" | "fixed";
+  /** Percentual do valor do serviço quando mode = "percent" (ex.: 20). */
+  percent: number;
+  /** Valor fixo em reais quando mode = "fixed". */
+  fixedAmount: number;
+}
+
 export interface ShopConfig {
   shopName: string;
   author: string;
   tagline: string;
+  /** Sinal (PIX) para garantir o horário — ver calcDeposit(). */
+  deposit: DepositConfig;
   address: {
     street: string;
     neighborhood: string;
@@ -53,6 +64,7 @@ export const SHOP_CONFIG: ShopConfig = {
   shopName: "Barbearia Novo Estilo",
   author: "Nikolas Neves",
   tagline: "Corte clássico, barba terapia e precisão artesanal",
+  deposit: { enabled: true, mode: "percent", percent: 20, fixedAmount: 0 },
   address: {
     street: "Rua lagoa dos Bagres, 233",
     neighborhood: "Carmelo",
@@ -147,4 +159,18 @@ export function getActivePaymentMethods() {
 export function buildWhatsappUrl(message: string): string {
   const cleanPhone = SHOP_CONFIG.contact.whatsappNumber.replace(/\D/g, "");
   return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
+}
+/** Valor do sinal (PIX) para um serviço. 0 quando o sinal estiver desligado. */
+export function calcDeposit(servicePrice: number): number {
+  const d = SHOP_CONFIG.deposit;
+  if (!d.enabled) return 0;
+  if (d.mode === "fixed") return Math.max(0, d.fixedAmount);
+  return Math.round(((servicePrice * d.percent) / 100) * 100) / 100;
+}
+
+/** Link wa.me para o WhatsApp de um CLIENTE (não o da barbearia). */
+export function buildClientWhatsappUrl(clientPhone: string, message: string): string {
+  const clean = clientPhone.replace(/\D/g, "");
+  const withCountry = clean.length <= 11 ? `55${clean}` : clean;
+  return `https://wa.me/${withCountry}?text=${encodeURIComponent(message)}`;
 }
