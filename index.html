@@ -3,13 +3,24 @@
   <head>
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="Barbershop" />
+    <meta name="apple-mobile-web-app-title" content="Barbearia Novo Estilo" />
     <link rel="apple-touch-icon" href="/icons/pwa-192x192.png" />
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="author" content="Nikolas Neves" />
-    <title>Barbearia Imperial</title>
+    <meta
+      name="description"
+      content="Agende seu horário na Barbearia Novo Estilo, em Montes Claros/MG: escolha serviço, barbeiro, data e hora."
+    />
+    <!-- Barreira anti-IA: pede a crawlers de IA que não usem o conteúdo
+         para treino/geração. Buscadores normais (Google/Bing) continuam
+         permitidos. Ver public/robots.txt e o header X-Robots-Tag no
+         vercel.json. É uma camada de redução, não bloqueio absoluto. -->
+    <meta name="robots" content="index, follow, noai, noimageai" />
+    <meta name="googlebot" content="index, follow" />
+    <!-- Título consistente com SHOP_CONFIG.shopName (trocar junto ao vender). -->
+    <title>Barbearia Novo Estilo — Agendamento Online</title>
   </head>
   <body>
     <div id="root"></div>

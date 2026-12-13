@@ -1,60 +1,86 @@
 # Barbearia Novo Estilo — App de agendamento
 
-React + TypeScript + Vite + Supabase (tabela `appointments`).
+React + TypeScript + Vite + Supabase. Correções da auditoria de
+segurança/jurídico de 13/12/2026 aplicadas em código e SQL
+(`supabase/seguranca-correcao.sql`). Guia de aplicação passo a passo:
+arquivo `barbearia-aplicar-correcoes.md` entregue junto (Supabase +
+Vercel + troca do login ao vender + barreira anti-IA).
 
-## Novidades (dez/2026)
+## Como a segurança funciona agora
 
-1. **Lembrete no WhatsApp** — o app calcula lembretes de 1 dia antes e 2 horas
-   antes de cada agendamento "Agendado". No painel do dono (Admin) há a seção
-   **Lembretes**, com a mensagem pronta e o botão "Enviar no WhatsApp" (wa.me,
-   manual). O envio automático precisa da API oficial do WhatsApp Business —
-   ver `REMINDERS.md` e a função `sendReminderViaWebhook()` em
-   `src/data/reminders.ts` (sem `VITE_WHATSAPP_WEBHOOK_URL`, nada é enviado).
-2. **Sinal (PIX) de 20%** — passo 4 do agendamento (`SHOP_CONFIG.deposit` em
-   `src/config/shopConfig.ts`): mostra o valor do sinal, o restante no local e
-   a chave PIX, com "Já paguei o sinal" / "Vou pagar no local". O pagamento
-   do sinal NÃO é confirmado automaticamente. O sinal fica no registro local
-   do navegador até aplicar `supabase/migrations/add-deposit-columns.sql`
-   (opcional, `deposit_amount` / `deposit_paid`); o insert no Supabase
-   continua usando só as 13 colunas atuais.
-3. **Relatórios no painel do dono** — taxa de faltas, desempenho por barbeiro,
-   serviço mais vendido e dias mais vazios nos próximos 7 dias
-   (`src/data/reports.ts`). O botão **Falta** na tabela marca o agendamento
-   como "Falta" sem apagá-lo; cancelamentos apagados não entram no histórico.
-4. **Remarcar em 1 toque** — aba "Remarcar": o cliente informa nome +
-   WhatsApp, escolhe o agendamento e a nova data/hora livre, e o app faz
-   UPDATE de `appointment_date`/`appointment_time` no mesmo registro
-   (`src/components/RescheduleFlow.tsx`).
+- **Visitante** só recebe `busy_slots` (data/hora/barbeiro/duração) e
+  `bloqueios_publicos` (sem motivo). Nome/telefone nunca vão para o
+  navegador de quem não é o dono. Sem Realtime público da agenda.
+- **Agendar/remarcar/cancelar** passa por RPC no servidor que valida
+  catálogo (preço/duração/barbeiro nas tabelas `servicos_catalogo` /
+  `barbeiros_catalogo`), telefone, janela de datas, expediente,
+  sobreposição por duração e limites anti-spam por telefone/IP.
+- **Remarcar/cancelar** exige telefone completo + código do
+  agendamento (mostrado uma vez na reserva; no banco, só o hash),
+  com prazo de 4h e limite de tentativas.
+- **Sinal PIX** nasce "aguardando conferência" — dizer "já paguei"
+  não confirma. O dono confirma no painel ("Conferi o sinal") após
+  ver o comprovante.
+- **Cancelar** é soft-cancel com auditoria (`agendamento_auditoria`);
+  ninguém apaga linha pela API.
+- **Painel completo** só com login real do Supabase Auth de usuário
+  cadastrado em `donos_loja` (RLS). Cadastro público deve ficar
+  desligado no Supabase Auth.
+- **Jurídico**: política de privacidade, termos e regras de
+  sinal/cancelamento no site, aviso LGPD antes de confirmar e
+  identificação do fornecedor configurável em
+  `SHOP_CONFIG.legal` (`src/config/shopConfig.ts`) — preencher por
+  cliente antes de vender.
+- **Barreira anti-IA**: `public/robots.txt` bloqueia crawlers de IA
+  conhecidos (GPTBot, ClaudeBot, CCBot, Google-Extended,
+  PerplexityBot, Bytespider, Meta-ExternalAgent etc.) sem bloquear
+  buscadores normais; meta `noai/noimageai` e header `X-Robots-Tag`
+  no `vercel.json`. É redução de raspagem, não bloqueio absoluto —
+  ver guia para Cloudflare/Turnstile ou Vercel Bot Protection.
 
-## React + TypeScript + Vite
+## Login de demonstração (mantido por decisão do Nikolas)
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+`testLogin` em `src/config/shopConfig.ts` continua ativo para a demo.
+Ele **não** acessa a agenda do banco: sem sessão real do Supabase, o
+painel mostra só dados locais deste aparelho, com aviso na tela, e a
+sessão demo expira em 8h. Ao sair, dados pessoais locais são apagados.
 
-Currently, two official plugins are available:
+**Ao vender:** crie o usuário do dono no Supabase Auth, cadastre-o em
+`donos_loja`, e troque usuário/senha do `testLogin` por valores
+únicos do cliente ou desligue (`enabled: false`, recomendado).
+Nunca repita a mesma credencial em dois clientes. Passo a passo no
+guia de aplicação.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Desenvolvimento
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+npm install
+npm run dev     # sem .env do Supabase, roda em modo demo local
+npm run build
+npm run lint
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+Variáveis (`.env` local / Vercel, nunca no Git): `VITE_SUPABASE_URL`
+e `VITE_SUPABASE_ANON_KEY` — somente a chave pública
+(publishable/anon). Chave secreta/service_role é recusada pelo app e
+nunca deve ir para variável `VITE_`, GitHub ou zip de entrega.
+
+## Por cliente (white-label)
+
+1. Um projeto Supabase por barbearia; aplicar
+   `supabase/seguranca-correcao.sql`.
+2. Editar `src/config/shopConfig.ts` (marca `brand`, grade `schedule`,
+   endereço, PIX, serviços, barbeiros e TODOS os campos jurídicos
+   obrigatórios de `legal`: razão social/nome, CNPJ/CPF, CEP, e-mail,
+   SAC + horário, canal LGPD, versão/data dos textos) **e** as tabelas
+   de catálogo no banco. Campo jurídico desconhecido fica vazio (nunca
+   inventar nem placeholder ao cliente): o painel demo/admin mostra
+   aviso interno listando o que falta, e não se vende/publica como loja
+   real enquanto ele aparecer. Título, metadados e PWA leem a marca do
+   mesmo config; `index.html`/`robots.txt` estáticos ainda são
+   conferidos por cliente.
+3. Trocar/desligar o login de demonstração; dono com e-mail/senha
+   próprios em `donos_loja`.
+4. Publicar na Vercel (headers de segurança e anti-IA já no
+   `vercel.json`); conferir título/robots do cliente.
+5. Entregar sem `.env`, `node_modules`, `dist` ou `.vercel`.

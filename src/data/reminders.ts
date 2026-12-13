@@ -1,5 +1,5 @@
 /**
- * Lembretes automáticos no WhatsApp — Barbearia Novo Estilo.
+ * Lembretes no WhatsApp (marca/horários vêm de SHOP_CONFIG).
  *
  * O que já funciona (sem nenhuma credencial):
  *  - cálculo dos lembretes de cada agendamento confirmado: 1 dia antes
@@ -10,11 +10,9 @@
  * O que NÃO funciona sozinho (e não é fingido aqui):
  *  - o envio automático exige a API oficial do WhatsApp Business
  *    (número ligado à API, token e template aprovado pela Meta).
- *    `sendReminderViaWebhook()` já deixa o disparo pronto: basta
- *    configurar VITE_WHATSAPP_WEBHOOK_URL (e, no servidor,
- *    WHATSAPP_API_TOKEN) apontando para o endpoint que chama a API.
- *    Sem essa variável, a função retorna { ok: false, reason:
- *    "not_configured" } e nada quebra. Ver REMINDERS.md.
+ *    o envio automático NÃO roda no navegador (webhook público sem
+ *    assinatura seria abusável): exige servidor/cron autenticado +
+ *    API oficial do WhatsApp Business. Ver REMINDERS.md.
  */
 
 import { SHOP_CONFIG, buildClientWhatsappUrl } from "../config/shopConfig";
@@ -76,7 +74,11 @@ export function buildReminderMessage(a: Appointment, kind: ReminderKind): string
     `Olá, ${a.clientName}! Lembrete da ${SHOP_CONFIG.shopName}: ` +
     `seu agendamento é ${when} — ${a.service.name} com ${a.barberName}. ` +
     `Endereço: ${addr.street}, ${addr.neighborhood} — ${addr.city}/${addr.state}. ` +
-    `Para confirmar, responda "confirmo". Para remarcar, responda "remarcar".`
+    // Não prometer efeito à resposta: responder ao lembrete NÃO confirma,
+    // remarca nem cancela sozinho (sem automação de leitura de respostas).
+    `Se precisar remarcar ou cancelar, use o site com seu telefone e o código ` +
+    `do agendamento, ou fale direto com a barbearia — responder a este lembrete, ` +
+    `sozinho, não confirma, remarca nem cancela o horário.`
   );
 }
 
@@ -132,32 +134,12 @@ export interface WebhookResult {
 }
 
 /**
- * Disparo pronto para a API do WhatsApp Business, via webhook configurável.
- * O servidor do webhook deve: validar o token, chamar a API oficial
- * (template aprovado) e responder 2xx. Sem VITE_WHATSAPP_WEBHOOK_URL,
- * retorna not_configured — nunca dispara nada sozinho.
+ * Envio automático REMOVIDO do navegador (auditoria B-M2): uma URL de
+ * webhook pública no bundle, sem assinatura, permitiria a qualquer pessoa
+ * disparar mensagens pelo número oficial. O envio automático deve rodar
+ * num servidor/cron autenticado que busca o agendamento no banco e chama
+ * a API oficial do WhatsApp Business — nunca a partir do site.
  */
-export async function sendReminderViaWebhook(
-  reminder: Reminder,
-  appointment: Appointment,
-): Promise<WebhookResult> {
-  const url = import.meta.env.VITE_WHATSAPP_WEBHOOK_URL as string | undefined;
-  if (!url) return { ok: false, reason: "not_configured" };
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        to: appointment.clientPhone,
-        message: reminder.message,
-        appointmentId: appointment.id,
-        kind: reminder.kind,
-      }),
-    });
-    if (!res.ok) return { ok: false, reason: `http_${res.status}` };
-    markReminderSent(reminder.id);
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, reason: e instanceof Error ? e.message : "fetch_failed" };
-  }
+export async function sendReminderViaWebhook(): Promise<WebhookResult> {
+  return { ok: false, reason: "not_configured" };
 }

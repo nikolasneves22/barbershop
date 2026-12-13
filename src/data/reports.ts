@@ -3,20 +3,33 @@
  * agendamentos carregados (Supabase ou fallback local). Nenhum número
  * aqui é inventado: com zero agendamentos, tudo é zero / vazio.
  *
- * Divergência do código ao vivo: aqui não existe status "cancelado" —
- * cancelar um agendamento APAGA a linha do banco, então o histórico de
- * cancelamentos não existe. As faltas só passam a ser contadas quando
- * o dono marca um agendamento como "Falta" no painel (status novo
- * desta versão). Até lá, o relatório mostra 0 faltas e explica isso.
+ * Cancelamento é soft-cancel (status "Cancelado", linha preservada para
+ * auditoria) e NÃO entra em faturamento/performance nem na taxa de falta.
+ * As faltas são contadas quando o dono marca "Falta" no painel.
  */
 
-import { SHOP_CONFIG, generateTimeSlots } from "../config/shopConfig";
+import { SHOP_CONFIG, generateSlotsForDate } from "../config/shopConfig";
 import { filtrarHorariosDaData } from "../lib/expediente";
 import type { BloqueioExpediente } from "../lib/expediente";
 import type { Appointment } from "../services/appointmentsService";
 
 function isActive(a: Appointment): boolean {
-  return a.status !== "Falta";
+  return a.status !== "Falta" && a.status !== "Cancelado";
+}
+
+/** Receita prevista: cancelados e faltas NUNCA entram (painel e WhatsApp). */
+export function isRevenueAppointment(a: Appointment): boolean {
+  return isActive(a);
+}
+
+export function revenueTotal(appointments: Appointment[]): number {
+  return appointments
+    .filter(isRevenueAppointment)
+    .reduce((sum, a) => sum + a.service.price, 0);
+}
+
+export function countByStatus(appointments: Appointment[], status: Appointment["status"]): number {
+  return appointments.filter((a) => a.status === status).length;
 }
 
 export interface NoShowReport {
@@ -28,7 +41,7 @@ export interface NoShowReport {
 }
 
 export function noShowReport(appointments: Appointment[]): NoShowReport {
-  const total = appointments.length;
+  const total = appointments.filter((a) => a.status !== "Cancelado").length;
   const concluidos = appointments.filter((a) => a.status === "Concluído").length;
   const faltas = appointments.filter((a) => a.status === "Falta").length;
   return { total, concluidos, faltas, missedRate: total > 0 ? faltas / total : 0 };
@@ -86,7 +99,7 @@ function toISODate(d: Date): string {
 }
 
 /**
- * Dias mais vazios nos próximos `days` dias: grade de horários (40 min)
+ * Dias mais vazios nos próximos `days` dias: grade do funcionamento
  * por barbeiro menos os agendamentos ativos. Dias fechados/bloqueados
  * no expediente não entram (não são "vazios", são indisponíveis).
  * Um agendamento "Qualquer Barbeiro Disponível" ocupa 1 slot da grade.
@@ -98,13 +111,13 @@ export function emptiestDays(
   now = new Date(),
 ): EmptyDay[] {
   const active = appointments.filter(isActive);
-  const allSlots = generateTimeSlots("07:00", "19:40", 40);
   const out: EmptyDay[] = [];
   for (let i = 0; i < days; i++) {
     const d = new Date(now);
     d.setDate(d.getDate() + i);
     const iso = toISODate(d);
-    const disp = filtrarHorariosDaData(iso, allSlots, bloqueios);
+    // Grade do dia conforme funcionamento (domingo fechado nem entra).
+    const disp = filtrarHorariosDaData(iso, generateSlotsForDate(iso), bloqueios);
     if (disp.diaFechado || disp.horariosPermitidos.length === 0) continue;
     const totalSlots = disp.horariosPermitidos.length * SHOP_CONFIG.barbers.length;
     const booked = active.filter((a) => a.date === iso).length;

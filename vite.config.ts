@@ -2,6 +2,8 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
+// Marca centralizada: nome/descrição do PWA vêm do mesmo shopConfig do app.
+import { SHOP_CONFIG } from './src/config/shopConfig.js';
 
 export default defineConfig({
   plugins: [
@@ -11,9 +13,9 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.ico', 'icons/*.png'],
       manifest: {
-        name: 'Barbershop - Agendamento',
-        short_name: 'Barbershop',
-        description: 'Agende seu horário na barbearia de forma rápida e prática.',
+        name: `${SHOP_CONFIG.shopName} - Agendamento`,
+        short_name: SHOP_CONFIG.brand.shortName,
+        description: SHOP_CONFIG.brand.description,
         theme_color: '#111111',
         background_color: '#111111',
         display: 'standalone',

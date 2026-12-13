@@ -1,0 +1,123 @@
+# Barbearia Novo Estilo — robots.txt
+#
+# Objetivo: barrar crawlers conhecidos de IA (treino, busca por IA e
+# raspagem para modelos), SEM bloquear buscadores normais (Googlebot,
+# Bingbot etc. continuam permitidos para o cliente encontrar a barbearia).
+#
+# Honestidade técnica: robots.txt é um pedido, não uma tranca. Crawlers
+# sérios de IA respeitam; raspadores maliciosos e uma IA usando navegador
+# comum podem ignorar. Por isso este arquivo é só uma camada — as outras
+# são: meta robots noai/noimageai (index.html), header X-Robots-Tag
+# (vercel.json), rate-limit nas RPCs do Supabase e, se quiser reforçar,
+# Cloudflare/Turnstile ou Vercel Bot Protection (ver guia de aplicação).
+# Site público nunca bloqueia 100% de IA — as camadas reduzem raspagem
+# e abuso sem atrapalhar o cliente de verdade.
+#
+# OPÇÃO TOTAL (bloquear também buscadores — o site some do Google):
+# troque o bloco final por:
+#   User-agent: *
+#   Disallow: /
+
+# --- OpenAI ---
+User-agent: GPTBot
+Disallow: /
+
+User-agent: OAI-SearchBot
+Disallow: /
+
+User-agent: ChatGPT-User
+Disallow: /
+
+# --- Anthropic ---
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: anthropic-ai
+Disallow: /
+
+User-agent: Claude-Web
+Disallow: /
+
+# --- Common Crawl (base de treino de vários modelos) ---
+User-agent: CCBot
+Disallow: /
+
+# --- Google (só o uso para IA/Gemini; a busca normal continua) ---
+User-agent: Google-Extended
+Disallow: /
+
+User-agent: GoogleOther
+Disallow: /
+
+# --- Perplexity ---
+User-agent: PerplexityBot
+Disallow: /
+
+User-agent: Perplexity-User
+Disallow: /
+
+# --- ByteDance / TikTok ---
+User-agent: Bytespider
+Disallow: /
+
+# --- Amazon ---
+User-agent: Amazonbot
+Disallow: /
+
+# --- Apple (só o uso para IA; a busca da Apple continua) ---
+User-agent: Applebot-Extended
+Disallow: /
+
+# --- Meta ---
+User-agent: Meta-ExternalAgent
+Disallow: /
+
+User-agent: Meta-ExternalFetcher
+Disallow: /
+
+User-agent: FacebookBot
+Disallow: /
+
+# --- Outros crawlers de IA/raspagem conhecidos ---
+User-agent: cohere-ai
+Disallow: /
+
+User-agent: AI2Bot
+Disallow: /
+
+User-agent: Diffbot
+Disallow: /
+
+User-agent: ImagesiftBot
+Disallow: /
+
+User-agent: Omgilibot
+Disallow: /
+
+User-agent: Timpibot
+Disallow: /
+
+User-agent: YouBot
+Disallow: /
+
+User-agent: DuckAssistBot
+Disallow: /
+
+User-agent: MistralAI-User
+Disallow: /
+
+User-agent: PanguBot
+Disallow: /
+
+User-agent: Webzio-Extended
+Disallow: /
+
+User-agent: Kangaroo Bot
+Disallow: /
+
+User-agent: Scrapy
+Disallow: /
+
+# --- Todo o resto (buscadores normais e clientes): permitido ---
+User-agent: *
+Allow: /
