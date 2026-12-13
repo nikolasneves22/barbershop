@@ -1,7 +1,26 @@
 @import "tailwindcss";
 
 body {
+  -webkit-tap-highlight-color: transparent;
   background-color: #0D0F12;
   color: #F5F6FB;
   font-family: system-ui, -apple-system, sans-serif;
+}
+/* Acessibilidade: foco visível para navegação por teclado. */
+:focus-visible {
+  outline: 3px solid #E5A93C;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+/* Toque: sem atraso/zoom de duplo toque nos controles. */
+button, a, select, input, label {
+  touch-action: manipulation;
 }

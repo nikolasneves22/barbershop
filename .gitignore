@@ -24,3 +24,13 @@ dist-ssr
 *.sw?
 
 .env
+.env.*
+!.env.example
+.vercel
+
+# Builds gerados (nunca entregar no zip/Git)
+android/.gradle/
+android/app/build/
+android/build/
+ios/App/App/public/
+*.zip
